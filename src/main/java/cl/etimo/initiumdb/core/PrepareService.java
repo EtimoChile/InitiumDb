@@ -33,9 +33,10 @@ import org.xml.sax.InputSource;
  * {@code REFRESH} of the dataset in its declared table order, then the optional {@code
  * <ALIAS>.post.sql} hook.
  *
- * <p>SQL hooks run in autocommit, exactly as written. The dataset is applied in one transaction
- * (all or nothing). Nothing is rolled back across hooks, the dataset or steps; a failed run is
- * recovered by running the whole command again (DEC-006).
+ * <p>SQL hooks run in autocommit, exactly as written. The dataset is committed in batches: after
+ * each JDBC batch of upserts, or after each table applied with DBUnit's {@code REFRESH} (DEC-022).
+ * Nothing is rolled back across hooks, batches, tables or steps; a failed run is recovered by
+ * running the whole command again (DEC-006).
  */
 public final class PrepareService {
 
@@ -146,8 +147,10 @@ public final class PrepareService {
 
   /**
    * DBUnit's {@code REFRESH} issues its statements row by row; under autocommit that would commit
-   * once per row. The dataset is applied in one short transaction instead, so it is both efficient
-   * and all-or-nothing. It contains no user SQL, so no hook can interfere with the boundary.
+   * once per row. The dataset is applied with autocommit off and the operation commits after each
+   * batch or table (DEC-022), so no transaction spans the whole dataset (long transactions retain
+   * Oracle undo and hold back PostgreSQL's vacuum horizon). A failure rolls back only the batch or
+   * table in progress. The boundaries contain no user SQL, so no hook can interfere with them.
    */
   private static void refresh(
       Connection connection,

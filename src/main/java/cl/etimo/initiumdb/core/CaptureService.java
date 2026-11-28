@@ -26,7 +26,9 @@ import org.dbunit.database.IDatabaseConnection;
 import org.dbunit.database.ResultSetTableMetaData;
 import org.dbunit.dataset.Column;
 import org.dbunit.dataset.DataSetException;
+import org.dbunit.dataset.IDataSet;
 import org.dbunit.dataset.ITableMetaData;
+import org.dbunit.dataset.NoSuchTableException;
 import org.dbunit.dataset.xml.FlatXmlWriter;
 
 /**
@@ -98,10 +100,46 @@ public final class CaptureService {
       connection.setReadOnly(true);
       engine.useSchema(connection, queries.schema());
       IDatabaseConnection dbunit = DbUnitSession.open(connection, engine, queries.schema());
+      requirePrimaryKeys(dbunit, queries, step.queries());
       write(connection, dbunit, queries, step.dataset(), out);
       connection.rollback();
     }
     return queries.tables().size();
+  }
+
+  /**
+   * {@code idb-prepare} matches rows by the primary key the database reports and cannot apply a
+   * table without one, on either apply path (DEC-023). Each configured table is looked up the same
+   * way {@code idb-prepare} looks it up, before any query runs, so a capture that could never be
+   * prepared fails here, naming the table, and the previous dataset is kept.
+   */
+  private static void requirePrimaryKeys(
+      IDatabaseConnection dbunit, QueriesConfig queries, Path queriesFile)
+      throws SQLException, DataSetException {
+    IDataSet database = dbunit.createDataSet();
+    for (TableQuery table : queries.tables()) {
+      ITableMetaData meta;
+      try {
+        meta = database.getTableMetaData(table.name());
+      } catch (NoSuchTableException e) {
+        throw new InitiumDbException(
+            "Table '"
+                + table.name()
+                + "' not found in the schema: idb-prepare applies its rows to the table of that"
+                + " name; correct the name in "
+                + queriesFile.getFileName()
+                + ".");
+      }
+      if (meta.getPrimaryKeys().length == 0) {
+        throw new InitiumDbException(
+            "Table '"
+                + table.name()
+                + "' has no primary key: idb-prepare matches rows by primary key and cannot apply"
+                + " it; add a primary key or remove the table from "
+                + queriesFile.getFileName()
+                + ".");
+      }
+    }
   }
 
   /**

@@ -44,6 +44,10 @@ class UpsertContractTest {
   private final List<String> statements = new ArrayList<>();
   private final List<List<Object>> rows = new ArrayList<>();
   private final List<Integer> batches = new ArrayList<>();
+
+  /** Batches sent and commits requested, in the order they reach the driver. */
+  private final List<String> events = new ArrayList<>();
+
   private DatabaseConnection dbunit;
 
   /** When set, the recording statement's {@code executeBatch} throws it instead of recording. */
@@ -113,6 +117,56 @@ class UpsertContractTest {
     assertThat(statements).hasSize(1);
     assertThat(rows).hasSize(total);
     assertThat(batches).containsExactly(500, 500, 17);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"oracle", "postgresql"})
+  void eachBatchIsCommittedAsSoonAsItIsSent(String engine) throws Exception {
+    // Spec: README.md > idb-prepare (the dataset is committed in batches) and DEC-022
+    // Given: idb-prepare applies the dataset with autocommit off
+    h2.setAutoCommit(false);
+    int total = BatchedUpsertOperation.BATCH_SIZE * 2 + 17;
+    StringBuilder xml = new StringBuilder("<dataset>");
+    for (int i = 0; i < total; i++) {
+      xml.append("<ITEM ID='").append(i).append("'/>");
+    }
+    xml.append("<LINK A='1' B='2'/>");
+    // When
+    apply(engine, xml.append("</dataset>").toString());
+    // Then
+    assertThat(events)
+        .containsExactly(
+            "batch 500",
+            "commit",
+            "batch 500",
+            "commit",
+            "batch 17",
+            "commit",
+            "batch 1",
+            "commit");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"oracle", "postgresql"})
+  void aFailingBatchIsNotCommitted(String engine) throws Exception {
+    // Spec: README.md > idb-prepare (a failure keeps only the batches committed before it)
+    // Given
+    h2.setAutoCommit(false);
+    batchFailure = new SQLException("rejected", "23000");
+    // When / Then
+    assertThatThrownBy(() -> apply(engine, "<dataset><ITEM ID='1'/></dataset>"))
+        .isInstanceOf(SQLException.class);
+    assertThat(events).doesNotContain("commit");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"oracle", "postgresql"})
+  void underAutocommitNoExplicitCommitIsSent(String engine) throws Exception {
+    // Spec: JDBC (commit is not allowed in autocommit mode); adversarial case of DEC-022
+    // When: the connection commits every statement itself
+    apply(engine, "<dataset><ITEM ID='1'/></dataset>");
+    // Then
+    assertThat(events).containsExactly("batch 1");
   }
 
   @ParameterizedTest
@@ -282,6 +336,9 @@ class UpsertContractTest {
                 statements.add((String) args[0]);
                 return recordingStatement();
               }
+              if (method.getName().equals("commit")) {
+                events.add("commit");
+              }
               return delegate(real, method, args);
             });
   }
@@ -305,6 +362,7 @@ class UpsertContractTest {
                   throw batchFailure;
                 }
                 batches.add(pending[0]);
+                events.add("batch " + pending[0]);
                 pending[0] = 0;
                 return new int[0];
               }
