@@ -2,6 +2,7 @@ package cl.etimo.initiumdb.integration.postgresql;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import cl.etimo.initiumdb.db.BatchedUpsertOperation;
 import cl.etimo.initiumdb.integration.EngineScenario;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -24,8 +25,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * Contract: README.md > "Captured dataset" (table order and metadata requirements), against a
  * disposable PostgreSQL. The dataset is applied in its declared table order, never reordered by
- * dependency, in one transaction, on both apply paths; foreign keys stay authoritative; rows are
- * matched by the primary key the database reports.
+ * dependency, committed batch by batch (DEC-022), on both apply paths; foreign keys stay
+ * authoritative; rows are matched by the primary key the database reports, and capture rejects a
+ * table without one (DEC-023).
  */
 @Tag("postgresql_integration")
 class PostgresqlTableOrderTest {
@@ -72,6 +74,9 @@ class PostgresqlTableOrderTest {
         "CREATE TABLE tdm.order_line (order_id INT, line_no INT, qty INT,"
             + " PRIMARY KEY (order_id, line_no))",
         "CREATE TABLE tdm.audit_log (message VARCHAR(30))",
+        // a foreign key checked only at commit
+        "CREATE TABLE tdm.node (id INT PRIMARY KEY, parent_id INT REFERENCES tdm.node (id)"
+            + " DEFERRABLE INITIALLY DEFERRED)",
         "CREATE ROLE " + GRANTEE + " LOGIN PASSWORD '" + GRANTEE_PASSWORD + "'",
         "GRANT USAGE ON SCHEMA tdm TO " + GRANTEE,
         "GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA tdm TO " + GRANTEE);
@@ -95,7 +100,8 @@ class PostgresqlTableOrderTest {
         "DELETE FROM tdm.customer",
         "DELETE FROM tdm.region",
         "DELETE FROM tdm.order_line",
-        "DELETE FROM tdm.audit_log");
+        "DELETE FROM tdm.audit_log",
+        "DELETE FROM tdm.node");
   }
 
   private static Connection connection() throws SQLException {
@@ -159,9 +165,10 @@ class PostgresqlTableOrderTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"optimized", "dbunit"})
-  void aChildDeclaredBeforeItsParentFailsAndAppliesNothing(String refresh) throws Exception {
+  void aChildDeclaredBeforeItsParentFailsAndKeepsTheTablesBeforeIt(String refresh)
+      throws Exception {
     // Spec: README.md > Design principles (no reordering; database-enforced integrity) and
-    // DEC-006 (the dataset is applied in one transaction)
+    // DEC-022 (the dataset is committed table by table and batch by batch)
     // Given: region is valid and comes first; account precedes the customer it references
     EngineScenario scenario =
         scenario(
@@ -175,7 +182,8 @@ class PostgresqlTableOrderTest {
     // Then
     assertThat(prepared.exitCode()).isEqualTo(1);
     assertThat(prepared.err()).contains("account");
-    assertThat(scalar("SELECT count(*) FROM tdm.region")).isEqualTo("0");
+    assertThat(scalar("SELECT count(*) FROM tdm.region")).isEqualTo("1");
+    assertThat(scalar("SELECT count(*) FROM tdm.account")).isEqualTo("0");
   }
 
   @Test
@@ -201,8 +209,8 @@ class PostgresqlTableOrderTest {
   }
 
   @Test
-  void aFailureAfterARefreshedTableRollsBackEveryTable() throws Exception {
-    // Spec: DEC-006 (one transaction) with DEC-011 (REFRESH fallback inside the same operation)
+  void aFailureAfterARefreshedTableKeepsEveryEarlierTable() throws Exception {
+    // Spec: DEC-022 (committed per batch and per refreshed table) with DEC-011 (REFRESH fallback)
     // Given: note is applied with REFRESH, then account references a missing customer
     EngineScenario scenario =
         scenario(
@@ -216,8 +224,9 @@ class PostgresqlTableOrderTest {
 
     // Then
     assertThat(prepared.exitCode()).isEqualTo(1);
-    assertThat(scalar("SELECT count(*) FROM tdm.note")).isEqualTo("0");
-    assertThat(scalar("SELECT count(*) FROM tdm.region")).isEqualTo("0");
+    assertThat(scalar("SELECT count(*) FROM tdm.note")).isEqualTo("1");
+    assertThat(scalar("SELECT count(*) FROM tdm.region")).isEqualTo("1");
+    assertThat(scalar("SELECT count(*) FROM tdm.account")).isEqualTo("0");
   }
 
   @ParameterizedTest
@@ -305,7 +314,7 @@ class PostgresqlTableOrderTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"optimized", "dbunit"})
-  void aTableWithoutAPrimaryKeyIsRejectedNamingItAndAppliesNothing(String refresh)
+  void aTableWithoutAPrimaryKeyIsRejectedNamingItAndKeepsTheTablesBeforeIt(String refresh)
       throws Exception {
     // Spec: README.md > idb-prepare (a table without a primary key is rejected)
     // Given
@@ -318,7 +327,7 @@ class PostgresqlTableOrderTest {
     // Then
     assertThat(prepared.exitCode()).isEqualTo(1);
     assertThat(prepared.err()).contains("audit_log");
-    assertThat(scalar("SELECT count(*) FROM tdm.region")).isEqualTo("0");
+    assertThat(scalar("SELECT count(*) FROM tdm.region")).isEqualTo("1");
     assertThat(scalar("SELECT count(*) FROM tdm.audit_log")).isEqualTo("0");
   }
 
@@ -336,7 +345,7 @@ class PostgresqlTableOrderTest {
     // Then
     assertThat(prepared.exitCode()).isEqualTo(1);
     assertThat(prepared.err()).contains("no_such_table");
-    assertThat(scalar("SELECT count(*) FROM tdm.region")).isEqualTo("0");
+    assertThat(scalar("SELECT count(*) FROM tdm.region")).isEqualTo("1");
   }
 
   @ParameterizedTest
@@ -364,5 +373,112 @@ class PostgresqlTableOrderTest {
     assertThat(prepared.exitCode()).as(prepared.err()).isZero();
     assertThat(scalar("SELECT balance FROM tdm.account WHERE id = 100")).isEqualTo("5");
     assertThat(scalar("SELECT encode(body, 'hex') FROM tdm.note WHERE id = 50")).isEqualTo("0102");
+  }
+
+  /** {@code count} customers of region 1, except the one with id {@code orphan} (region 2). */
+  private static String customers(int count, int orphan) {
+    StringBuilder rows = new StringBuilder();
+    for (int id = 1; id <= count; id++) {
+      rows.append("<customer id=\"")
+          .append(id)
+          .append("\" region_id=\"")
+          .append(id == orphan ? 2 : 1)
+          .append("\" name=\"c")
+          .append(id)
+          .append("\"/>\n");
+    }
+    return rows.toString();
+  }
+
+  @Test
+  void aFailureInALaterBatchKeepsTheEarlierBatchesAndARerunConverges() throws Exception {
+    // Spec: README.md > idb-prepare (the dataset is committed in batches of 500 rows; re-running
+    // the command recovers) and DEC-022
+    // Given: the third batch of customer holds a row whose region is missing
+    EngineScenario scenario =
+        scenario("<region id=\"1\" name=\"North\"/>\n" + customers(1200, 1100));
+
+    // When
+    EngineScenario.Result failed = scenario.prepare();
+
+    // Then: the region and the first two batches stay; the failing batch does not
+    assertThat(failed.exitCode()).isEqualTo(1);
+    assertThat(failed.err()).contains("customer");
+    assertThat(scalar("SELECT count(*) FROM tdm.region")).isEqualTo("1");
+    assertThat(scalar("SELECT count(*) FROM tdm.customer")).isEqualTo("1000");
+
+    // When: the missing region is added to the dataset and the command runs again
+    Files.writeString(
+        scenario.dataset(),
+        "<dataset>\n<region id=\"1\" name=\"North\"/>\n<region id=\"2\" name=\"South\"/>\n"
+            + customers(1200, 1100)
+            + "</dataset>\n",
+        StandardCharsets.UTF_8);
+    EngineScenario.Result rerun = scenario.prepare();
+
+    // Then
+    assertThat(rerun.exitCode()).as(rerun.err()).isZero();
+    assertThat(scalar("SELECT count(*) FROM tdm.customer")).isEqualTo("1200");
+    assertThat(scalar("SELECT region_id FROM tdm.customer WHERE id = 1100")).isEqualTo("2");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"optimized", "dbunit"})
+  void aDeferredForeignKeyIsSatisfiedWithinOneBatch(String refresh) throws Exception {
+    // Spec: README.md > idb-prepare (deferred constraints are checked at each commit) and DEC-022
+    // Given: the first row references the second, in the same batch and table
+    EngineScenario scenario = scenario("<node id=\"1\" parent_id=\"2\"/>\n<node id=\"2\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare(refresh);
+
+    // Then
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(scalar("SELECT parent_id FROM tdm.node WHERE id = 1")).isEqualTo("2");
+  }
+
+  @Test
+  void aDeferredForeignKeyIsCheckedWhenItsBatchIsCommitted() throws Exception {
+    // Spec: README.md > idb-prepare (deferred constraints are checked at each commit) and DEC-022
+    // Given: the first row references a row of the next batch
+    int last = BatchedUpsertOperation.BATCH_SIZE + 1;
+    StringBuilder rows = new StringBuilder("<node id=\"1\" parent_id=\"" + last + "\"/>\n");
+    for (int id = 2; id <= last; id++) {
+      rows.append("<node id=\"").append(id).append("\"/>\n");
+    }
+    EngineScenario scenario = scenario(rows.toString());
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: the commit of the first batch fails, naming the table
+    assertThat(prepared.exitCode()).isEqualTo(1);
+    assertThat(prepared.err()).contains("table node");
+    assertThat(scalar("SELECT count(*) FROM tdm.node")).isEqualTo("0");
+  }
+
+  @Test
+  void captureRejectsATableWithoutAPrimaryKeyNamingItAndKeepsTheDataset() throws Exception {
+    // Spec: README.md > idb-capture (every captured table needs a primary key) and DEC-023
+    // Given: an existing dataset, and queries that include a table without a primary key
+    execute("INSERT INTO tdm.region VALUES (1, 'North')", "INSERT INTO tdm.audit_log VALUES ('x')");
+    String previous = "<dataset>\n<region id=\"9\" name=\"Old\"/>\n</dataset>\n";
+    EngineScenario scenario =
+        new EngineScenario(
+            root,
+            "postgresql",
+            POSTGRES.getJdbcUrl(),
+            POSTGRES.getUsername(),
+            POSTGRES.getPassword(),
+            "schema: tdm\ntables:\n  - name: region\n  - name: audit_log\n");
+    Files.writeString(scenario.dataset(), previous, StandardCharsets.UTF_8);
+
+    // When
+    EngineScenario.Result captured = scenario.capture();
+
+    // Then
+    assertThat(captured.exitCode()).isEqualTo(1);
+    assertThat(captured.err()).contains("Table 'audit_log' has no primary key");
+    assertThat(scenario.readDataset()).isEqualTo(previous);
   }
 }

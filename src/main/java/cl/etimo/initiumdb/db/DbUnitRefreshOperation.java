@@ -1,5 +1,6 @@
 package cl.etimo.initiumdb.db;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,6 +23,10 @@ import org.dbunit.operation.DatabaseOperation;
  * (PostgreSQL {@code GENERATED ALWAYS AS (...) STORED}, Oracle virtual columns). A capture of the
  * whole table includes them, but the database rejects any value written to them and computes them
  * again from the other columns.
+ *
+ * <p>When the connection is not in autocommit, each table is committed once DBUnit has applied it
+ * (DEC-022): DBUnit sends its statements row by row, so committing per row would be slow, and one
+ * transaction for the whole dataset would hold locks and undo for its whole length.
  */
 public final class DbUnitRefreshOperation extends AbstractOperation {
 
@@ -43,6 +48,21 @@ public final class DbUnitRefreshOperation extends AbstractOperation {
     ITable writable =
         computed.length == 0 ? table : DefaultColumnFilter.excludedColumnsTable(table, computed);
     DatabaseOperation.REFRESH.execute(connection, new DefaultDataSet(writable));
+    try {
+      commitIfManual(connection.getConnection());
+    } catch (SQLException e) {
+      throw BatchedUpsertOperation.inTable(table.getTableMetaData().getTableName(), e);
+    }
+  }
+
+  /**
+   * Commits what has been applied so far, unless the connection commits each statement itself. A
+   * deferred constraint is checked here, so its failure is reported for the table being applied.
+   */
+  static void commitIfManual(Connection connection) throws SQLException {
+    if (!connection.getAutoCommit()) {
+      connection.commit();
+    }
   }
 
   /** The dataset columns that the database computes, as columns of {@code dbMeta}. */
