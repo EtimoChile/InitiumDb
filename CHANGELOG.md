@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.7.0 - 2026-11-28
+
+- SQL hooks gain variables: `-- idb:set <query>` reads one row, and later statements use its columns as bind variables (`:name`), typed SQL literals (`${name}`) or identifiers (`$${name}`), for example to restart an Oracle sequence after the dataset's keys are applied.
+- `idb-prepare` commits the dataset in batches (every 500 rows with the optimized apply, every table with DBUnit `REFRESH`) instead of one transaction per alias, so large datasets no longer hold locks, Oracle undo or PostgreSQL's vacuum horizon until they finish. A failure keeps the batches already committed; re-running `idb-prepare` completes the case. Deferred constraints are checked at each commit.
+- `idb-capture` fails, naming the table, when a configured table has no primary key or is not a table of the schema, instead of writing a dataset that `idb-prepare` cannot apply; the previous dataset is kept.
+- README documents how to add other credential sources (a corporate vault, a CI/CD secret store) as credential providers; see `DEVELOPMENT.md`.
+
 ## 0.6.1 - 2026-11-27
 
 - Fix: on Oracle, when `idb-prepare` fails on a row of the optimized apply (for example a child row declared before its parent, `ORA-02291`), the error now names the table as well as the database's reason.
