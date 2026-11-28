@@ -191,7 +191,7 @@ class PrepareTest {
             + "  <CUSTOMER CUSTOMER_ID=\"1001\" NAME=\"N\" STATUS=\"ACTIVE\"/>\n</dataset>\n");
     // When
     CliRun run = fx.prepare();
-    // Then: the database constraint fails the run and nothing is committed
+    // Then: the database constraint fails the run on the first table, before anything is applied
     assertThat(run.exitCode()).isEqualTo(1);
     assertThat(fx.value("SELECT COUNT(*) FROM CUSTOMER")).isEqualTo("0");
   }
@@ -339,22 +339,43 @@ class PrepareTest {
   }
 
   @Test
-  void aFailingDatasetRollsBackAllItsRowsButKeepsPreSql() {
-    // Spec: README.md > idb-prepare (dataset is all or nothing; hooks are not rolled back)
-    // Given: preSql inserts a row; the dataset's second table has an unknown column
-    fx.write("CRM.pre.sql", "INSERT INTO CUSTOMER VALUES (9000, 'Pre', 'ACTIVE');");
+  void aFailingTableKeepsTheTablesAndPreSqlBeforeItAndARerunConverges() {
+    // Spec: README.md > idb-prepare (the dataset is committed in batches; re-running recovers)
+    // and DEC-022
+    // Given: an idempotent preSql inserts a row; the dataset's second table references a
+    // missing customer
+    fx.write(
+        "CRM.pre.sql",
+        "DELETE FROM CUSTOMER WHERE CUSTOMER_ID = 9000;\n"
+            + "INSERT INTO CUSTOMER VALUES (9000, 'Pre', 'ACTIVE');");
     fx.write(
         "CRM.dataset.xml",
         "<dataset>\n"
             + "  <CUSTOMER CUSTOMER_ID=\"1001\" NAME=\"New One\" STATUS=\"ACTIVE\"/>\n"
-            + "  <ACCOUNT NO_SUCH_COLUMN=\"1\"/>\n"
+            + "  <ACCOUNT ACCOUNT_ID=\"2001\" CUSTOMER_ID=\"1999\" BALANCE=\"5\"/>\n"
+            + "  <ACCOUNT ACCOUNT_ID=\"2002\" CUSTOMER_ID=\"1001\" BALANCE=\"6\"/>\n"
             + "</dataset>\n");
     // When
-    CliRun run = fx.prepare();
+    CliRun failed = fx.prepare();
+    // Then: the customer table stays committed; nothing of the failing table does
+    assertThat(failed.exitCode()).isEqualTo(1);
+    assertThat(failed.err()).contains("ACCOUNT");
+    assertThat(fx.value("SELECT COUNT(*) FROM CUSTOMER")).isEqualTo("2");
+    assertThat(fx.value("SELECT COUNT(*) FROM ACCOUNT")).isEqualTo("0");
+
+    // When: the dataset is corrected and the whole command runs again
+    fx.write(
+        "CRM.dataset.xml",
+        "<dataset>\n"
+            + "  <CUSTOMER CUSTOMER_ID=\"1001\" NAME=\"New One\" STATUS=\"ACTIVE\"/>\n"
+            + "  <ACCOUNT ACCOUNT_ID=\"2001\" CUSTOMER_ID=\"1001\" BALANCE=\"5\"/>\n"
+            + "  <ACCOUNT ACCOUNT_ID=\"2002\" CUSTOMER_ID=\"1001\" BALANCE=\"6\"/>\n"
+            + "</dataset>\n");
+    CliRun rerun = fx.prepare();
     // Then
-    assertThat(run.exitCode()).isEqualTo(1);
-    assertThat(fx.value("SELECT COUNT(*) FROM CUSTOMER")).isEqualTo("1");
-    assertThat(fx.value("SELECT NAME FROM CUSTOMER")).isEqualTo("Pre");
+    assertThat(rerun.exitCode()).as(rerun.err()).isZero();
+    assertThat(fx.value("SELECT COUNT(*) FROM CUSTOMER")).isEqualTo("2");
+    assertThat(fx.value("SELECT SUM(BALANCE) FROM ACCOUNT")).isEqualTo("11.00");
   }
 
   @Test

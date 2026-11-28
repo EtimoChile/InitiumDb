@@ -1,5 +1,6 @@
 package cl.etimo.initiumdb.db;
 
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -27,6 +28,11 @@ import org.dbunit.operation.AbstractOperation;
  * row, each in its own round trip. This one sends one upsert statement per row (the engine's own
  * syntax, see {@link #upsertSql}) but groups them in JDBC batches, so a round trip carries {@link
  * #BATCH_SIZE} rows.
+ *
+ * <p>When the connection is not in autocommit, each batch is committed as soon as it is sent, so no
+ * transaction outlives one batch (DEC-022): a failure keeps the batches already committed, and
+ * running the dataset again converges because every row is an upsert. Constraints declared {@code
+ * DEFERRABLE INITIALLY DEFERRED} are therefore checked at the end of each batch.
  *
  * <p>Same inputs and rules as {@code REFRESH}: forward-only (streaming) datasets, keys taken from
  * the database, a table without a primary key is rejected. One difference: an attribute absent from
@@ -105,7 +111,7 @@ public abstract class BatchedUpsertOperation extends AbstractOperation {
     }
     String sql = upsertSql(connection, tableName, columns, keys);
     try (PreparedStatement statement = connection.getConnection().prepareStatement(sql)) {
-      writeRows(table, columns, statement);
+      writeRows(table, columns, statement, connection.getConnection());
     } catch (SQLException e) {
       throw inTable(tableName, e);
     }
@@ -121,7 +127,8 @@ public abstract class BatchedUpsertOperation extends AbstractOperation {
         "table " + tableName + ": " + e.getMessage(), e.getSQLState(), e.getErrorCode(), e);
   }
 
-  private static void writeRows(ITable table, Column[] columns, PreparedStatement statement)
+  private static void writeRows(
+      ITable table, Column[] columns, PreparedStatement statement, Connection connection)
       throws DataSetException, SQLException {
     int pending = 0;
     for (int row = 0; ; row++) {
@@ -144,11 +151,13 @@ public abstract class BatchedUpsertOperation extends AbstractOperation {
       statement.addBatch();
       if (++pending == BATCH_SIZE) {
         statement.executeBatch();
+        DbUnitRefreshOperation.commitIfManual(connection);
         pending = 0;
       }
     }
     if (pending > 0) {
       statement.executeBatch();
+      DbUnitRefreshOperation.commitIfManual(connection);
     }
   }
 

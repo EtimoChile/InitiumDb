@@ -1,17 +1,17 @@
 # InitiumDb
 
-**Configuration-driven preparation of relational database test data.**
+**Version-controlled test data for non-production relational databases: capture once, prepare before every test run.**
 
 InitiumDb captures selected records from development or QA databases and prepares those records again before automated test suites. The datasets are stored as version-controlled files alongside the tests, making the initial data setup repeatable without requiring a database clone or proprietary test framework.
 
 InitiumDb is intended **only for development and QA databases, never production**. It does not provision databases, create schemas or control objects, manage grants, or execute application tests.
 
-> **Project status:** early releases (0.x). `idb-init`, `idb-crypt`, `idb-capture` and `idb-prepare` are implemented for Oracle and PostgreSQL and published on [GitHub Releases](https://github.com/EtimoChile/InitiumDb/releases); behavior and configuration may still change between 0.x versions (see [`CHANGELOG.md`](CHANGELOG.md)). Items explicitly marked *to be defined* remain open.
+> **Project status:** early releases (0.x). `idb-init`, `idb-crypt`, `idb-capture` and `idb-prepare` are implemented for Oracle and PostgreSQL and published on [GitHub Releases](https://github.com/EtimoChile/InitiumDb/releases); behavior and configuration may still change between 0.x versions (see [`CHANGELOG.md`](CHANGELOG.md)).
 
 ## Overview
 
-- **Capture only what matters.** Developers first establish the desired data manually, using application interfaces or SQL. `capture` then executes configured `SELECT` statements and exports the selected rows.
-- **Prepare test data on demand.** `prepare` applies saved datasets to a target development or QA environment before tests.
+- **Capture only what matters.** Developers first establish the desired data manually, using application interfaces or SQL. `idb-capture` then executes configured `SELECT` statements and exports the selected rows.
+- **Prepare test data on demand.** `idb-prepare` applies saved datasets to a target development or QA environment before tests.
 - **Keep test definitions in Git.** Case definitions, queries, SQL hooks and datasets live in the application's test repository.
 - **Separate logical and physical configuration.** A case references logical database aliases; environment configuration maps them to JDBC connections.
 - **Keep credentials outside test artifacts.** Secrets are resolved at runtime, for local executions and CI/CD alike.
@@ -19,15 +19,55 @@ InitiumDb is intended **only for development and QA databases, never production*
 - **Stay framework-agnostic.** Playwright is a typical E2E framework to pair it with, but InitiumDb does not depend on it.
 - **Fail simply.** On error, report the failure and return exit code `1`. There are no checkpoints or partial-run resumption mechanisms; the operator or pipeline reruns the command from the beginning.
 
+## Workflow
+
+A test data case is built iteratively, in a non-production environment, until the automated test passes twice in a row on data restored by `idb-prepare`:
+
+```mermaid
+flowchart LR
+    A["Prepare data<br/>manually"] --> B[idb-capture]
+    B --> P[idb-prepare]
+    P --> C[Run test]
+    C --> D{Result}
+    D -- Passed --> Q{"Second pass<br/>in a row?"}
+    Q -- Yes --> G[Commit]
+    Q -- No --> P
+    D -- "Test or system<br/>defect" --> E["Fix test<br/>or system"]
+    E --> P
+    D -- "Data defect" --> H["idb-prepare,<br/>fix data"]
+    H --> B
+```
+
+1. **Prepare the data manually** with whatever means suit the case: application maintenance screens, SQL, or other systems of the organization. InitiumDb does not build the scenario.
+2. **Capture** it with `idb-capture` once the data is ready for the test.
+3. **Prepare and run the test.** Run `idb-prepare`, then the automated test. When the test fails, the developer decides the cause:
+   - **Test or system defect.** The data was right. Fix the test or the system under test and go back to `idb-prepare`, which restores the captured data the failed run modified. No new capture is needed.
+   - **Data defect.** The data was not what the test needs. Run `idb-prepare` to return to the captured state, fix the data manually (or the capture queries or hooks, when the problem lies there), and capture again.
+4. **Pass twice in a row.** After a pass, run `idb-prepare` and the test once more. The first pass can still rely on data left in the database rather than in the datasets; the second shows that `idb-prepare` undoes what a test run changed. It cannot show that the capture missed nothing (see [Uncaptured data](#uncaptured-data)). `REFRESH` does not delete rows a run inserted, so cleanup belongs in the hooks; see [`idb-prepare`](#idb-prepare).
+5. **Commit** the case definition, queries, hooks and datasets together with the test. From then on, CI/CD runs `idb-prepare` before the test; `idb-capture` is not part of CI/CD.
+
+### Uncaptured data
+
+`idb-prepare` restores only what the datasets and hooks contain. If a test needs data the capture missed, and the test itself does not change that data, the test still passes every run in the environment where the case was built: the data is simply there. The omission shows up later, when something outside the case changes or removes that data (another automated test, a manual change, a refresh of the environment) or when the case runs on a different database. In end-to-end tests that cross services of several business domains, the data a test depends on is hard to know in full, so this cannot be ruled out.
+
+**When a published case starts failing, always consider an omission in the capture as a possible cause**, not only a defect in the test or the system. Once found, the missing data is added to the capture queries (or the hooks) and the case is captured again, so the same omission does not recur.
+
+Practices that reduce omissions:
+
+- **Determine the required data in depth.** Follow what each step of the test reads across the services involved, not only the records it visibly creates or shows.
+- **Use disjoint data in unrelated tests.** Cases that do not share rows (own customers, contracts, codes) cannot break each other; shared rows are the most common source of interference.
+- **Enable database or JDBC tracing** while building the case (SQL logs, engine traces, a JDBC proxy) and compare the tables the test reads with the tables captured. Each table read but not captured is either reference data that every environment is expected to hold or an omission.
+- **Keep a catalog of data requirements per service**: which data each service operation reads. It grows with every omission found and shortens the analysis of the next case that uses the same services.
+
 ## Scope and design principles
 
 1. **Non-production use only.** Intended targets are development and QA databases. Access controls and independently verified connection settings should prevent accidental production access; a YAML environment label alone is not a security boundary.
-2. **Four executables only.** `idb-capture` and `idb-prepare` operate on data; `idb-init` and `idb-crypt` set up configuration and local secrets. There is no `validate`, `replay`, or `--mode` interface.
+2. **Four executables only.** `idb-capture` and `idb-prepare` operate on data; `idb-init` and `idb-crypt` set up configuration and local secrets.
 3. **Sequential execution.** No parallelism or dependency graph. The author of the case controls the order of database steps, queries and dataset tables.
 4. **No database installation.** No InitiumDb tables, locks, users, roles, grants, sequences or other objects are created.
 5. **No automatic recovery.** No persisted execution state or resume-from-checkpoint logic.
 6. **Database-enforced integrity.** Existing foreign keys and constraints remain authoritative. If an operation violates a constraint, the database reports an error and the command fails.
-7. **Minimal privilege.** `capture` requires read access to selected tables; `prepare` requires only the DML privileges needed for the configured data and optional SQL hooks.
+7. **Minimal privilege.** `idb-capture` requires read access to selected tables; `idb-prepare` requires only the DML privileges needed for the configured data and optional SQL hooks.
 8. **No production-data-management guarantees.** InitiumDb is not an ILM, archiving, backup, masking or full database restoration tool.
 
 ## Installation
@@ -57,17 +97,9 @@ Unpack it where you keep tools (for example `/opt/` or `C:\Util\`) and put `init
 
 The launchers use `JAVA_HOME` when it is set and otherwise `java` from the `PATH`; Java 25 or later is required. Extra JVM options can be passed in `IDB_JAVA_OPTS`. JDBC drivers are not distributed, so their licenses never constrain the Apache 2.0 distribution: download the driver for your engine (PostgreSQL, Oracle, ...) from its vendor and copy the jar into `drivers/`. Without it, the commands fail with a message pointing to that folder.
 
-### Building and releasing
+### Building from source
 
-`mvn package` builds the distribution folder `target/initiumdb-<version>-dist/initiumdb/` and the archives `target/initiumdb-<version>-dist.zip` and `.tar.gz`. On the `development` branch the version is `X.Y.Z-SNAPSHOT` (a build in progress); a release has no suffix.
-
-To release from `main` (for example `0.3.0`):
-
-1. Rename the `Unreleased` heading of `CHANGELOG.md` to the version being released and commit it on `development`.
-2. On a branch `release/0.3.0` cut from `development`, set the version and commit it: `mvn versions:set -DnewVersion=0.3.0 -DgenerateBackupPoms=false`, then `git commit -am "Release 0.3.0"`. `main` is protected: push the branch and merge it with a pull request, using a merge commit (not squash) so the tag stays on `main`.
-3. After the merge, tag the merge commit on `main` and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
-4. The `Release` workflow (`.github/workflows/release.yml`) checks that the tag equals the pom version, runs `mvn clean verify` and publishes the GitHub release with the archives and `SHA256SUMS`.
-5. Back on `development`, merge `main` and move to the next snapshot: `mvn versions:set -DnewVersion=0.4.0-SNAPSHOT -DgenerateBackupPoms=false`.
+`mvn package` builds the same distribution under `target/`. Building, testing and the release procedure are described in [`DEVELOPMENT.md`](DEVELOPMENT.md).
 
 ## Commands
 
@@ -86,6 +118,10 @@ Every command accepts `--help` (or `-h`), which prints its usage, and `--version
 
 ### `idb-capture`
 
+```bash
+idb-capture --case path/to/testdata/regression --environment dev [--config-dir dir]
+```
+
 1. Read the case definition and the selected environment configuration.
 2. Resolve each logical database alias and its credentials.
 3. Execute the configured `SELECT` statements in their declared order.
@@ -94,9 +130,15 @@ Every command accepts `--help` (or `-h`), which prints its usage, and `--version
 
 `idb-capture` does not construct the test scenario: the developer has already prepared the desired data. Captured datasets must be reviewed before committing them to Git; **InitiumDb does not automatically anonymize or mask data**.
 
+Before any query runs, every configured table is looked up in the database: a table that has **no primary key**, or whose name is not a table of the schema, fails the capture with its name. `idb-prepare` matches rows by primary key and could not apply it (see [`idb-prepare`](#idb-prepare)); the check is repeated there, because the target database may differ.
+
 Rows are streamed from the database straight into a temporary file (`.idb-capture-*.tmp`, next to the dataset) and never held in memory; no extra query is run to count them. Each table is reported with its row count and elapsed time when it finishes (`CUSTOMER: 120 row(s) in 0.42 s`), followed by the alias line (`Alias GL (dev) 1 of 2: captured 6 table(s) into ... in 3.10 s`). The temporary file replaces the dataset only when every table succeeded, so a failed or interrupted capture keeps the previous dataset.
 
 ### `idb-prepare`
+
+```bash
+idb-prepare --case path/to/testdata/regression --environment qa [--config-dir dir] [--refresh optimized|dbunit]
+```
 
 1. Read the case definition and the selected environment configuration.
 2. Resolve each logical database alias and its credentials.
@@ -104,15 +146,19 @@ Rows are streamed from the database straight into a temporary file (`.idb-captur
 4. For each alias, run the optional hook `<ALIAS>.pre.sql`, apply the dataset, then run the optional hook `<ALIAS>.post.sql`.
 5. Exit successfully only if every alias completes.
 
-The dataset is read as a stream and never held fully in memory, whatever its size: a first streaming pass reads its structure (and rejects a malformed XML file before the pre hook runs), a second one applies the rows. Progress is printed as it happens: the statements run by each hook (`pre hook: 3 of 4 statement(s) run`, guards excluded from the count) and each table with its row count (`CUSTOMER: 120 row(s)`), followed by the alias line (`Alias GL (dev) 1 of 2: prepared from ... in 13.37 s`; the environment name is shown, never the JDBC URL). No query is run to count rows.
+The dataset is read as a stream and never held fully in memory, whatever its size: a first streaming pass reads its structure (and rejects a malformed XML file before the pre hook runs), a second one applies the rows. Progress is printed as it happens: the statements run by each hook (`pre hook: 3 of 4 statement(s) run`, guards and `idb:set` excluded from the count) and each table with its row count (`CUSTOMER: 120 row(s)`), followed by the alias line (`Alias GL (dev) 1 of 2: prepared from ... in 13.37 s`; the environment name is shown, never the JDBC URL). No query is run to count rows.
 
-The initial dataset operation is DBUnit **`REFRESH`**: update matching rows and insert missing rows according to DBUnit's key matching. `REFRESH` **does not delete unrelated or extra rows**, so `idb-prepare` does not promise to restore an entire database or table to an exact snapshot. Optional SQL hooks can perform case-specific cleanup when needed.
+The initial dataset operation is DBUnit **`REFRESH`**: update matching rows and insert missing rows according to DBUnit's key matching. `REFRESH` **does not delete unrelated or extra rows**, so `idb-prepare` does not promise to restore an entire database or table to an exact snapshot. Anything beyond applying the dataset is left to the optional SQL hooks, by design: case-specific cleanup, sequence values, triggers and generated identifiers. InitiumDb does not delete extra rows, resynchronize sequences, disable triggers or regenerate keys on its own.
 
-On **Oracle** and **PostgreSQL**, DBUnit's `REFRESH` would cost two round trips per row (a `SELECT COUNT(*)` and then an `UPDATE` or `INSERT`), so those profiles apply the same semantics with one upsert per row sent in JDBC batches of 500 (`MERGE` on Oracle, `INSERT ... ON CONFLICT DO UPDATE` on PostgreSQL), matching rows by the primary key read from the database (a table without a primary key is rejected). One difference: an attribute missing from a row means `NULL` (Flat XML does not write nulls) and overwrites the stored value, where `REFRESH` would leave it unchanged. Tables with LOB or engine-specific column types are applied with DBUnit's own `REFRESH`, and so are PostgreSQL tables whose dataset omits a NOT NULL column without a default (a partial capture such as `SELECT col1, col2`), because `INSERT ... ON CONFLICT` checks NOT NULL before it looks for the existing row. `--refresh dbunit` forces DBUnit's original `REFRESH` on every engine (the default, `--refresh optimized`, uses the engine's faster operation when it has one), which allows comparing both. The output reports elapsed time per hook, per table, for the whole dataset (with the operation used) and per alias; the per-table time includes applying its rows, because the file is read as fast as the database accepts it.
+`--refresh` selects how the dataset is applied. The default, `--refresh optimized`, uses the engine's own upsert statement (`MERGE` on Oracle, `INSERT ... ON CONFLICT DO UPDATE` on PostgreSQL): each row is updated if a row with the same primary key exists, and inserted otherwise. Both options match rows by primary key, so every table in the dataset needs one; `idb-prepare` fails on a table without it. A table falls back to DBUnit's `REFRESH` when it has LOB or engine-specific column types, and on PostgreSQL also when its dataset omits a NOT NULL column without a default (a partial capture such as `SELECT col1, col2`), because `INSERT ... ON CONFLICT` checks NOT NULL before it looks for the existing row. `--refresh dbunit` applies every table with DBUnit's `REFRESH`, which allows comparing both.
 
-SQL hooks (`<ALIAS>.pre.sql`, `<ALIAS>.post.sql`) run in **autocommit**, exactly as written: each statement is committed as it runs, and a hook that contains its own `COMMIT`, `ROLLBACK` or DDL behaves as the engine defines. The dataset is applied in **one short transaction** (all or nothing), because DBUnit issues its statements row by row and autocommit would otherwise commit once per row. Nothing is rolled back across hooks, the dataset or steps: a failure stops the run, previously committed changes remain, and there is **no distributed transaction**. Re-running the entire `idb-prepare` command is the recovery strategy, so SQL hooks must be **idempotent**, or guarded so that a repeat does nothing (see [Conditional statements](#conditional-statements)): for example `DELETE` then `INSERT`, `MERGE`, or `TRUNCATE`; avoid relative updates such as `balance = balance + 100` and statements that advance sequences.
+The optimized apply exists for speed and is implemented for Oracle and PostgreSQL. DBUnit's `REFRESH` sends each row on its own and first checks whether it exists (a `SELECT COUNT(*)`, then an `UPDATE` or `INSERT`), so every row costs two exchanges with the database. The upsert needs no check, and sends rows in groups of 500, one exchange per group. The result is the same, with one difference: an attribute missing from a row means `NULL` (Flat XML does not write nulls) and overwrites the stored value, where `REFRESH` leaves it unchanged.
 
-**Interrupting a run leaves the data half-prepared.** The pre hook commits statement by statement before the dataset transaction starts, so if the command is killed (Ctrl+C, a lost connection, a timeout) or fails after the pre hook, the rows it deleted stay deleted and the dataset is rolled back. The tables are then empty or incomplete, not back to their earlier state. Run the whole `idb-prepare` command again to restore them. For the same reason, do not point a test or a measurement at a shared database without being ready to run `idb-prepare` to completion afterwards.
+The output reports elapsed time per hook, per table, for the whole dataset (with the operation used) and per alias; the per-table time includes applying its rows, because the file is read as fast as the database accepts it.
+
+SQL hooks (`<ALIAS>.pre.sql`, `<ALIAS>.post.sql`) run in **autocommit**, exactly as written: each statement is committed as it runs, and a hook that contains its own `COMMIT`, `ROLLBACK` or DDL behaves as the engine defines. The dataset is **committed in batches**: with the optimized apply after each group of 500 rows, and after each table applied with DBUnit's `REFRESH` (which would otherwise commit once per row). No transaction spans the whole dataset, so a large dataset does not hold row locks, Oracle undo or PostgreSQL's vacuum horizon until its end. Constraints declared `DEFERRABLE INITIALLY DEFERRED` are checked at each of these commits: a row may reference a later row of the same batch (or of the same table, with `REFRESH`), not one further on. A failure rolls back only the batch or table in progress. Nothing is rolled back across hooks, batches, tables or steps: a failure stops the run, previously committed changes remain, and there is **no distributed transaction**. Re-running the entire `idb-prepare` command is the recovery strategy, so SQL hooks must be **idempotent**, or guarded so that a repeat does nothing (see [Conditional statements](#conditional-statements)): for example `DELETE` then `INSERT`, `MERGE`, or `TRUNCATE`; avoid relative updates such as `balance = balance + 100` and statements that advance sequences.
+
+**A failed or interrupted run leaves the data inconsistent.** Hooks commit statement by statement and the dataset commits batch by batch, so a run that fails or is stopped (Ctrl+C, a lost connection, a timeout) may leave the case partly prepared. Only a successful run of the whole `idb-prepare` command brings it back to a consistent state.
 
 **SQL hooks are plain SQL, by design.** A hook script is a sequence of SQL statements, each ending in `;`. InitiumDb does not run procedural blocks (PL/SQL, `DO $$ ... $$`): it is not a scripting runtime, and hooks stay declarative and comparable across engines. Repeatability comes from writing idempotent statements, not from procedural logic. Comments (`-- ...`, `/* ... */`, including optimizer hints such as `/*+ ... */`) are sent to the database exactly as written and never split a statement; a script made only of comments is valid and runs nothing. A hook file that is absent or empty runs nothing.
 
@@ -132,6 +178,39 @@ UPDATE app.customer SET status = 'ACTIVE' WHERE customer_id = 1001;
 - A directive applies to **one** statement, the next one. There is no nesting, `else` or procedural logic (see above). Statements without a directive always run.
 - The directive line is not sent to the database. Every other comment keeps no special meaning, including block comments, and the file remains valid SQL for other tools, which simply ignore the directive.
 - To keep a typo from silently running a statement that was meant to be conditional, a `-- idb:` comment must be a valid directive: an unknown name, a missing query, two directives for one statement, a directive after the statement has begun or a directive with no statement after it fail the run before any hook of that alias runs.
+
+### Hook variables
+
+A hook can read values from the database and use them in later statements, for example to move a sequence past the keys the dataset applied, which Oracle only accepts as a literal:
+
+```sql
+-- idb:set SELECT max(customer_id) AS max_id, max(created) AS last_created FROM app.customer
+ALTER SEQUENCE app.customer_seq RESTART START WITH ${max_id};
+DELETE FROM app.customer_log WHERE created > :last_created;
+
+-- idb:set SELECT sequence_name AS seq FROM user_sequences WHERE sequence_name LIKE 'ORDER%SEQ'
+ALTER SEQUENCE $${seq} RESTART START WITH 1000;
+```
+
+- `-- idb:set <query>` runs the query (the rest of the line, a trailing `;` is optional) and stores each column of its result as a variable named after the column's label. The query must return **exactly one row**, and every label must be a valid name (letters, digits and `_`, not starting with a digit) used once, so give expressions an alias (`max(id) AS max_id`). `idb:set` stands alone between statements: it is not attached to the next statement and cannot be guarded. Its lines count as neither statements nor guards in the output, which lists the names set (`post hook: set MAX_ID, LAST_CREATED`).
+- Names are case-insensitive. A later `idb:set` overwrites a variable of the same name. Variables live for one alias: a variable set in the pre hook can be used in the post hook, and the next alias starts with none.
+- A variable is referenced in hook statements, guard queries and `idb:set` queries in three ways:
+  - `:name` is a **bind variable**, sent to the database with its type, so it works for any type, including `NULL`. It starts with a `:` that does not follow a letter, digit, `_` or another `:`, so `::` casts and array slices such as `a[lo:hi]` are left alone. A statement with bind variables is sent as a prepared statement; on PostgreSQL, write a `?` operator in such a statement as `??`.
+  - `${name}` writes the value as an **SQL literal**, for the places that take no bind variable, such as DDL. The literal is written the same way whatever the locale or session settings, and only for the types below; any other type, or `NULL`, fails the run (use a bind variable, or `coalesce` in the `idb:set` query).
+  - `$${name}` writes the value **as is**, for object names. The value must be text that is an identifier (a letter or `_`, then letters, digits, `_`, `$` or `#`), optionally qualified by a schema (`APP.CUSTOMER`); anything else fails the run. `$${` is read before `${`, so `SYS$${X}` is `SYS` followed by `$${X}`.
+- Nothing is replaced inside string literals or comments, PostgreSQL's `E'...'`, `$$...$$` and `$tag$...$tag$` strings and nested `/* */` comments and Oracle's `q'[...]'` strings included; `$${` always starts an identifier reference, never a dollar-quoted string. Inside a double-quoted identifier only `$${name}` is, with an unqualified identifier, so a mixed-case name is written `"$${name}"`.
+- A reference to a variable that is not set fails the run, naming it. InitiumDb never prints variable values: progress shows only their names, and errors show the statement as written in the hook, also where the database's message quotes the SQL it received. A database message can still quote table data on its own (for example the duplicate key of a constraint violation).
+- Moving an Oracle identity or sequence is DDL and needs the privileges the engine requires for it.
+
+| Column type | Oracle | PostgreSQL | `${name}` writes |
+|---|---|---|---|
+| Exact number | `NUMBER`, `INTEGER`, `FLOAT` | `smallint`, `integer`, `bigint`, `numeric` | plain notation, no exponent: `12345`, `-1234.50` |
+| Text | `CHAR`, `VARCHAR2`, `NCHAR`, `NVARCHAR2` | `char`, `varchar`, `text` (and enums) | `'O''Brien'`: single quotes, each `'` doubled, padding kept; on PostgreSQL text holding a backslash is written `E'C:\\tmp'`, each `\` also doubled, so it does not depend on `standard_conforming_strings` |
+| Date | `DATE` | `date` | Oracle `TO_DATE('2026-11-27 13:45:00', 'YYYY-MM-DD HH24:MI:SS')`; PostgreSQL `DATE '2026-11-27'` |
+| Timestamp | `TIMESTAMP` | `timestamp` | `TIMESTAMP '2026-11-27 13:45:00.123'`, fraction without trailing zeros, none when zero |
+| Boolean | — | `boolean` | `TRUE`, `FALSE` |
+
+Floating point (`BINARY_FLOAT`, `BINARY_DOUBLE`, `real`, `double precision`), types with a time zone, LOBs, binary types, intervals, `json`, `uuid`, arrays and Oracle's `BOOLEAN` have no literal: use them as bind variables.
 
 
 ## Example repository layout
@@ -238,9 +317,9 @@ Numbers keep every digit: PostgreSQL `numeric` and Oracle `NUMBER` (with or with
 
 PostgreSQL types that have no JDBC equivalent (`json`, `jsonb`, arrays, enum types, `interval`, `inet`, `cidr`, ...) are written in PostgreSQL's own text form (`{1,NULL,-3}`, `1 year 2 mons`) and applied by letting PostgreSQL convert that text, as it would a literal; `json` keeps its spacing and key order. `boolean` and `uuid` round-trip too.
 
-Columns the database computes (PostgreSQL `GENERATED ALWAYS AS (...) STORED`, Oracle virtual columns) are captured with the rest of the table but never written: `idb-prepare` leaves them out and the database computes them again. Identity columns keep the captured values: `GENERATED BY DEFAULT` on both engines, and on PostgreSQL also `GENERATED ALWAYS`, which the optimized apply writes with `OVERRIDING SYSTEM VALUE`. A `GENERATED ALWAYS` identity cannot be written on Oracle, nor on PostgreSQL with `--refresh dbunit` or for a table that falls back to DBUnit's `REFRESH`: `idb-prepare` fails with the database's reason (`ORA-32795`, `identity column defined as GENERATED ALWAYS`) and applies nothing for that alias. Define such columns `GENERATED BY DEFAULT` in development and QA databases. Applying captured keys does not advance the identity's sequence; that is left to hooks (see open question 3).
+Columns the database computes (PostgreSQL `GENERATED ALWAYS AS (...) STORED`, Oracle virtual columns) are captured with the rest of the table but never written: `idb-prepare` leaves them out and the database computes them again. Identity columns keep the captured values: `GENERATED BY DEFAULT` on both engines, and on PostgreSQL also `GENERATED ALWAYS`, which the optimized apply writes with `OVERRIDING SYSTEM VALUE`. A `GENERATED ALWAYS` identity cannot be written on Oracle, nor on PostgreSQL with `--refresh dbunit` or for a table that falls back to DBUnit's `REFRESH`: `idb-prepare` fails with the database's reason (`ORA-32795`, `identity column defined as GENERATED ALWAYS`) and applies nothing of that table (tables before it stay committed). Define such columns `GENERATED BY DEFAULT` in development and QA databases. Applying captured keys does not advance the identity's sequence; when later inserts rely on it, resynchronize it in the alias's post hook (on PostgreSQL, `SELECT setval(pg_get_serial_sequence('customer', 'customer_id'), (SELECT max(customer_id) FROM customer));`).
 
-DBUnit Flat XML is the intended interchange format. Actual handling of nulls, types, binary data, generated keys and table metadata must be verified for each supported database engine (verified so far on PostgreSQL and Oracle containers, both apply paths: nulls, text with line breaks, tabs, outer spaces, markup, non-ASCII characters and emoji, `CHAR` padding, the date and time types above, the binary and large values above, the numbers above, the PostgreSQL types above, and generated and identity columns). The implementation must preserve dataset table order when applying `REFRESH`; it must not silently invoke a dependency-based reordering strategy. Verified on PostgreSQL and Oracle containers with both apply paths: tables are applied exactly in dataset order inside one transaction, also when a table falls back to DBUnit's `REFRESH` between upserted tables; a child declared before its parent, or a row before the row of the same table it references, fails on the foreign key and applies nothing; a reference cycle is loaded by declaring a table twice (first without the reference, then with it); rows are matched on every column of a composite primary key; a table without a primary key, or one not found in the schema, fails naming it and applies nothing. The connecting user does not need to own the schema: `SELECT`, `INSERT` and `UPDATE` on the tables (on PostgreSQL also `USAGE` on the schema) are enough to capture and prepare.
+DBUnit Flat XML is the intended interchange format. Actual handling of nulls, types, binary data, generated keys and table metadata must be verified for each supported database engine (verified so far on PostgreSQL and Oracle containers, both apply paths: nulls, text with line breaks, tabs, outer spaces, markup, non-ASCII characters and emoji, `CHAR` padding, the date and time types above, the binary and large values above, the numbers above, the PostgreSQL types above, and generated and identity columns). The implementation must preserve dataset table order when applying `REFRESH`; it must not silently invoke a dependency-based reordering strategy. Verified on PostgreSQL and Oracle containers with both apply paths: tables are applied exactly in dataset order, committed batch by batch, also when a table falls back to DBUnit's `REFRESH` between upserted tables; a child declared before its parent, or a row before the row of the same table it references, fails on the foreign key, keeping what was committed before it, and a corrected dataset run again converges; a deferred foreign key is satisfied within one batch and checked when it is committed; a reference cycle is loaded by declaring a table twice (first without the reference, then with it); rows are matched on every column of a composite primary key; a table without a primary key, or one not found in the schema, fails naming it (at capture, before any query runs; at prepare, keeping the tables before it). The connecting user does not need to own the schema: `SELECT`, `INSERT` and `UPDATE` on the tables (on PostgreSQL also `USAGE` on the schema) are enough to capture and prepare.
 
 ## Environment configuration
 
@@ -284,18 +363,7 @@ IDB_CREDENTIAL_CRM=... idb-prepare --case testdata/regression --environment dev
 
 Secrets are never stored in `case.yml` or `dataset.xml`, and must not appear in logs.
 
-InitiumDb separates connection resolution from data operations. The intended Java abstraction is:
-
-```java
-public interface ConnectionResolver {
-    java.sql.Connection resolve(
-        String environment,
-        String databaseAlias
-    ) throws java.sql.SQLException;
-}
-```
-
-The built-in resolver reads each password from the `IDB_CREDENTIAL_<NAME>` environment variable (the credential name as written), falling back to the encrypted local secrets file (see [Local secrets](#local-secrets)). A corporate resolver may integrate with a **proprietary CD mechanism** without coupling the open-source core to it. The exact external credential-provider contract and CI-to-CD-mechanism access are **to be defined**.
+The built-in credential provider reads each password from the `IDB_CREDENTIAL_<NAME>` environment variable (the credential name as written), falling back to the encrypted local secrets file (see [Local secrets](#local-secrets)). Other sources, such as a corporate vault or the secret store of a CI/CD platform, can be supported by developing a credential provider; see [Credential providers](DEVELOPMENT.md#credential-providers) in `DEVELOPMENT.md`.
 
 ### Initialization
 
@@ -315,7 +383,7 @@ idb-crypt --environment dev [--case path/to/testdata/regression] [--config-dir d
 
 `<config-dir>/<environment>.secrets.json` maps each credential name (the `credential` of the environment file, by default the alias) to its password. `idb-crypt` encrypts every non-empty cleartext value in place with AES-256-GCM (`enc:v1:aes256gcm:<nonce>:<ciphertext>`); already encrypted and empty values are left untouched, so it is idempotent. `idb-capture` and `idb-prepare` do the same on the fly: when the secrets file is the source of a password and holds cleartext values, they encrypt the whole file in place (creating the master key if none exists), report it on stderr without printing any secret, and carry on with the password; a password given by `IDB_CREDENTIAL_<NAME>` never touches the file. A missing, malformed or non-string-valued secrets file fails with exit code `1`. `--case` is accepted so an `idb-prepare` command line can be reused, but it is not read.
 
-Master key: the `IDB_MASTER_KEY` environment variable (hex of 64 chars, base64 of 32 bytes, or a raw 32-byte value); otherwise `~/.initiumdb/idb.key`, created with owner-only permissions where the file system supports POSIX permissions. This is protection of secrets at rest on one machine, not a vault: anyone holding the key can decrypt. Neither command prints decrypted secrets, and error messages never echo secrets or key material. How CI/CD supplies the key or integrates a corporate provider (e.g. a proprietary CD mechanism) remains **to be defined**.
+Master key: the `IDB_MASTER_KEY` environment variable (hex of 64 chars, base64 of 32 bytes, or a raw 32-byte value); otherwise `~/.initiumdb/idb.key`, created with owner-only permissions where the file system supports POSIX permissions. This is protection of secrets at rest on one machine, not a vault: anyone holding the key can decrypt. Neither command prints decrypted secrets, and error messages never echo secrets or key material. CI/CD does not need the key or the secrets file: its secret store supplies each password as `IDB_CREDENTIAL_<NAME>`, and other sources can be added with a [credential provider](DEVELOPMENT.md#credential-providers).
 
 A plain environment label such as `environment: qa` cannot establish that the JDBC endpoint is truly non-production. Deployments should use restricted database accounts and enforce environment boundaries outside InitiumDb as well.
 
@@ -357,12 +425,11 @@ Engine-specific behavior is isolated in a thin per-engine profile (DBUnit data t
 - Commands execute sequentially and stop on failure.
 - Successful execution returns exit code `0`; any failure returns `1`.
 - Logs identify the case, environment, database alias, current alias (with its position) and error cause without revealing credentials.
-- There is no dedicated `validate` command, `--mode` switch, preview mode, persistent status table or execution checkpoint.
 - Input validation occurs naturally when commands read configuration and files; invalid input fails the command.
 - Re-running `idb-prepare` starts from the first configured alias, even if a prior run partially completed.
-- Repeatability depends on the configured dataset and SQL hooks. SQL hooks that are not idempotent can prevent safe reruns.
+- Repeatability depends on the configured dataset and SQL hooks. SQL hooks that are not idempotent can prevent safe reruns; a statement that must not run twice can be guarded with `-- idb:run-if` or `-- idb:skip-if` (see [Conditional statements](#conditional-statements)).
 
-## Limitations
+## What InitiumDb does not do
 
 - **Not for production databases.**
 - **Not a full rollback or snapshot restore.** `REFRESH` does not remove all changes left by previous tests.
@@ -377,9 +444,7 @@ Engine-specific behavior is isolated in a thin per-engine profile (DBUnit data t
 The following items should be settled before considering this README an implementation contract:
 
 1. Whether the configuration directory needs a discovery mechanism beyond `--config-dir` and `~/.initiumdb`.
-2. Secret-provider contract and integration with CI/CD and proprietary CD mechanisms.
-3. Handling of case-specific cleanup, sequence values, triggers and generated identifiers.
-4. Portability rules for datasets captured in one environment and applied to another.
+2. Portability rules for datasets captured in one environment and applied to another.
 
 ## Security
 

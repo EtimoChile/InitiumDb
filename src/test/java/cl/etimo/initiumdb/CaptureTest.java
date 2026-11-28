@@ -114,6 +114,40 @@ class CaptureTest {
   }
 
   @Test
+  void captureRejectsATableWithoutPrimaryKeyNamingItAndKeepsTheDataset() {
+    // Spec: README.md > idb-capture (every captured table needs a primary key) and DEC-023
+    // Given: a keyless table after a valid one, and an existing good dataset
+    fx.sql("CREATE TABLE AUDIT_LOG (MESSAGE VARCHAR(30))", "INSERT INTO AUDIT_LOG VALUES ('x')");
+    fx.write("CRM.dataset.xml", "<dataset><CUSTOMER CUSTOMER_ID=\"1\"/></dataset>");
+    fx.write("CRM.queries.yml", "tables:\n  - name: CUSTOMER\n  - name: AUDIT_LOG\n");
+    // When
+    CliRun run = fx.capture();
+    // Then: no table is written, so the previous dataset stays as it was
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err())
+        .contains("Alias CRM (dev) 1 of 1")
+        .contains("Table 'AUDIT_LOG' has no primary key")
+        .contains("CRM.queries.yml");
+    assertThat(run.out()).doesNotContain("CUSTOMER:");
+    assertThat(fx.read("CRM.dataset.xml"))
+        .isEqualTo("<dataset><CUSTOMER CUSTOMER_ID=\"1\"/></dataset>");
+  }
+
+  @Test
+  void captureRejectsATableNameThatPrepareCouldNotFind() {
+    // Spec: README.md > idb-capture (the table name is where idb-prepare applies the rows) and
+    // DEC-023
+    // Given: the query reads an existing table under a name that is not a table
+    fx.write("CRM.queries.yml", "tables:\n  - name: CLIENT\n    sql: SELECT * FROM CUSTOMER\n");
+    // When
+    CliRun run = fx.capture();
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err()).contains("Table 'CLIENT' not found");
+    assertThat(Files.exists(fx.path("CRM.dataset.xml"))).isFalse();
+  }
+
+  @Test
   void captureRejectsNamesThatAreNotValidXmlNamesAndKeepsTheDataset() {
     // Spec: README.md > "SQL identifiers and quoting" (names must be valid XML names)
     // Given: a column with a space, and an existing good dataset
