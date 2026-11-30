@@ -42,8 +42,17 @@ final class DatasetColumns {
 
   private DatasetColumns() {}
 
-  /** Copies {@code body} to {@code target}, adding the internal DTD after the XML declaration. */
-  static void writeWithDtd(Path body, Path target, Map<String, Set<String>> columns)
+  /** The columns of each table, and the names the dataset stores encoded ({@link DatasetNames}). */
+  record Structure(IDataSet columns, DatasetNames names) {}
+
+  private static final byte[] ROOT = "<dataset".getBytes(StandardCharsets.US_ASCII);
+
+  /**
+   * Copies {@code body} to {@code target}, adding the internal DTD after the XML declaration and,
+   * when {@code encoded} is not empty, the {@value DatasetNames#ATTRIBUTE} attribute to the root
+   * element. The list holds stored names only, which never need XML escaping.
+   */
+  static void writeWithDtd(Path body, Path target, Map<String, Set<String>> columns, String encoded)
       throws IOException {
     try (InputStream in = new BufferedInputStream(Files.newInputStream(body));
         OutputStream out = new BufferedOutputStream(Files.newOutputStream(target))) {
@@ -67,6 +76,15 @@ final class DatasetColumns {
           });
       dtd.append("]>");
       out.write(dtd.toString().getBytes(StandardCharsets.UTF_8));
+      if (!encoded.isEmpty()) {
+        int matched = 0;
+        while (matched < ROOT.length && (b = in.read()) != -1) {
+          out.write(b);
+          matched = b == ROOT[matched] ? matched + 1 : (b == ROOT[0] ? 1 : 0);
+        }
+        String attribute = " " + DatasetNames.ATTRIBUTE + "=\"" + encoded + "\"";
+        out.write(attribute.getBytes(StandardCharsets.UTF_8));
+      }
       in.transferTo(out);
     }
   }
@@ -83,8 +101,11 @@ final class DatasetColumns {
     "jdk.xml.maxGeneralEntitySizeLimit", "jdk.xml.totalEntitySizeLimit"
   };
 
-  /** Reads the whole file once, streaming, and returns the metadata DBUnit needs to produce it. */
-  static IDataSet scan(Path file) throws DataSetException {
+  /**
+   * Reads the whole file once, streaming, and returns the metadata DBUnit needs to produce it and
+   * the names it stores encoded.
+   */
+  static Structure scan(Path file) throws DataSetException {
     for (String limit : ENTITY_SIZE_LIMITS) {
       System.setProperty(limit, "0");
     }
@@ -119,12 +140,13 @@ final class DatasetColumns {
     } catch (AmbiguousTableNameException e) {
       throw new DataSetException(e);
     }
-    return metadata;
+    return new Structure(metadata, DatasetNames.listed(handler.encoded));
   }
 
   private static final class Handler extends DefaultHandler implements DeclHandler {
     private final Map<String, Set<String>> columns;
     private int depth;
+    private String encoded;
 
     Handler(Map<String, Set<String>> columns) {
       this.columns = columns;
@@ -138,7 +160,9 @@ final class DatasetColumns {
     @Override
     public void startElement(String uri, String local, String qName, Attributes attributes) {
       depth++;
-      if (depth == 2) {
+      if (depth == 1) {
+        encoded = attributes.getValue(DatasetNames.ATTRIBUTE);
+      } else if (depth == 2) {
         Set<String> names = columns.computeIfAbsent(qName, k -> new LinkedHashSet<>());
         for (int i = 0; i < attributes.getLength(); i++) {
           names.add(attributes.getQName(i));

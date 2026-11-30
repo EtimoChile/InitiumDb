@@ -143,48 +143,6 @@ public final class CaptureService {
   }
 
   /**
-   * Flat XML uses table names as element names and column names as attribute names, so both must be
-   * valid XML names. Failing before the table is written avoids a dataset that {@code idb-prepare}
-   * cannot read.
-   */
-  private static void requireXmlNames(ITableMetaData meta) throws DataSetException {
-    String table = meta.getTableName();
-    if (!isXmlName(table)) {
-      throw new InitiumDbException(
-          "Table name '"
-              + table
-              + "' is not a valid XML name (Flat XML datasets cannot hold spaces or most"
-              + " symbols); rename the object.");
-    }
-    for (Column column : meta.getColumns()) {
-      if (!isXmlName(column.getColumnName())) {
-        throw new InitiumDbException(
-            "Column '"
-                + column.getColumnName()
-                + "' of table '"
-                + table
-                + "' is not a valid XML name (Flat XML datasets cannot hold spaces or most"
-                + " symbols); rename the object.");
-      }
-    }
-  }
-
-  static boolean isXmlName(String name) {
-    if (name == null || name.isEmpty()) {
-      return false;
-    }
-    for (int i = 0; i < name.length(); i++) {
-      char c = name.charAt(i);
-      boolean start = Character.isLetter(c) || c == '_' || c == ':';
-      boolean part = start || Character.isDigit(c) || c == '-' || c == '.';
-      if (i == 0 ? !start : !part) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  /**
    * Streams every query straight into a temporary file (rows are never held in memory, and nothing
    * extra is run to count them), then moves it over the target, so a failed capture never clobbers
    * a good dataset.
@@ -202,6 +160,7 @@ public final class CaptureService {
     Path withDtd = Files.createTempFile(absolute.getParent(), ".idb-capture-", ".tmp");
     try {
       Map<String, Set<String>> columns = new LinkedHashMap<>();
+      Set<String> encoded = new LinkedHashSet<>();
       try (Writer stream =
           new SurrogatePairWriter(
               new OutputStreamWriter(Files.newOutputStream(temp), StandardCharsets.UTF_8))) {
@@ -209,7 +168,7 @@ public final class CaptureService {
         writer.startDataSet();
         for (TableQuery table : queries.tables()) {
           long start = System.nanoTime();
-          long rows = writeTable(connection, dbunit, table, writer, columns);
+          long rows = writeTable(connection, dbunit, table, writer, columns, encoded);
           out.println(
               "  "
                   + table.name()
@@ -220,8 +179,9 @@ public final class CaptureService {
         }
         writer.endDataSet();
       }
-      // Flat XML omits NULLs, so the columns are also declared in an internal DTD
-      DatasetColumns.writeWithDtd(temp, withDtd, columns);
+      // Flat XML omits NULLs, so the columns are also declared in an internal DTD; the root
+      // element lists the names stored encoded (DEC-025)
+      DatasetColumns.writeWithDtd(temp, withDtd, columns, DatasetNames.attribute(encoded));
       Files.move(withDtd, absolute, StandardCopyOption.REPLACE_EXISTING);
     } finally {
       Files.deleteIfExists(temp);
@@ -234,10 +194,11 @@ public final class CaptureService {
       IDatabaseConnection dbunit,
       TableQuery table,
       FlatXmlWriter writer,
-      Map<String, Set<String>> columns)
+      Map<String, Set<String>> columns,
+      Set<String> encoded)
       throws SQLException, DatabaseUnitException {
     try {
-      return streamTable(connection, dbunit, table, writer, columns);
+      return streamTable(connection, dbunit, table, writer, columns, encoded);
     } catch (SQLException e) {
       throw failed("Table '" + table.name() + "' query", table.sql(), e);
     }
@@ -248,19 +209,22 @@ public final class CaptureService {
       IDatabaseConnection dbunit,
       TableQuery table,
       FlatXmlWriter writer,
-      Map<String, Set<String>> declared)
+      Map<String, Set<String>> declared,
+      Set<String> encoded)
       throws SQLException, DatabaseUnitException {
     try (Statement statement = connection.createStatement()) {
       statement.setFetchSize(FETCH_SIZE);
       try (ResultSet rs = statement.executeQuery(table.sql())) {
         ITableMetaData meta = new ResultSetTableMetaData(table.name(), rs, dbunit, true);
-        requireXmlNames(meta);
         Column[] columns = meta.getColumns();
-        Set<String> names = declared.computeIfAbsent(table.name(), k -> new LinkedHashSet<>());
-        for (Column column : columns) {
+        // Names become element and attribute names; those that are not XML names are encoded
+        ITableMetaData stored = DatasetNames.encode(meta, encoded);
+        Set<String> names =
+            declared.computeIfAbsent(stored.getTableName(), k -> new LinkedHashSet<>());
+        for (Column column : stored.getColumns()) {
           names.add(column.getColumnName());
         }
-        writer.startTable(meta);
+        writer.startTable(stored);
         long rows = 0;
         while (rs.next()) {
           Object[] values = new Object[columns.length];

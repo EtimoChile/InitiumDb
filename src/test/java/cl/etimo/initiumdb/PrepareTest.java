@@ -87,6 +87,63 @@ class PrepareTest {
   }
 
   @Test
+  void encodedNamesRoundTripToTheRealTableAndColumns() {
+    // Spec: README.md > "SQL identifiers and quoting" (idb-prepare decodes the names)
+    // Given: a table whose names are not XML names, captured, then the database drifts
+    fx.sql(
+        "CREATE TABLE \"Order Line\" (\"Line Id\" INT PRIMARY KEY, \"Full Name\" VARCHAR(20),"
+            + " \"1st\" VARCHAR(10), \"a_x0020_b\" VARCHAR(10))",
+        "INSERT INTO \"Order Line\" VALUES (1, 'Ana Pérez', 'first', 'literal')");
+    fx.write("CRM.queries.yml", "tables:\n  - name: Order Line\n");
+    assertThat(fx.capture().exitCode()).isZero();
+    fx.sql(
+        "UPDATE \"Order Line\" SET \"Full Name\" = 'drift', \"1st\" = 'drift',"
+            + " \"a_x0020_b\" = 'drift'");
+    // When
+    CliRun run = fx.prepare();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(run.out()).contains("Order Line: 1 row(s)");
+    assertThat(fx.value("SELECT \"Full Name\" FROM \"Order Line\"")).isEqualTo("Ana Pérez");
+    assertThat(fx.value("SELECT \"1st\" FROM \"Order Line\"")).isEqualTo("first");
+    assertThat(fx.value("SELECT \"a_x0020_b\" FROM \"Order Line\"")).isEqualTo("literal");
+  }
+
+  @Test
+  void aDatasetDecodesOnlyTheNamesItListsAsEncoded() {
+    // Spec: README.md > "SQL identifiers and quoting" (only listed names are decoded)
+    // Given: a hand-written dataset listing one encoded column; the other column's real name
+    // holds the text of an escape and is not listed
+    fx.sql(
+        "CREATE TABLE \"T_x\" (ID INT PRIMARY KEY, \"Full Name\" VARCHAR(10),"
+            + " \"v_x0020_w\" VARCHAR(10))");
+    fx.write(
+        "CRM.dataset.xml",
+        "<dataset idb-encoded=\"T_x/Full_x0020_Name\">"
+            + "<T_x ID=\"1\" Full_x0020_Name=\"decoded\" v_x0020_w=\"literal\"/></dataset>");
+    // When
+    CliRun run = fx.prepare();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(fx.value("SELECT \"Full Name\" FROM \"T_x\"")).isEqualTo("decoded");
+    assertThat(fx.value("SELECT \"v_x0020_w\" FROM \"T_x\"")).isEqualTo("literal");
+  }
+
+  @Test
+  void aDatasetWithoutTheEncodedNamesListIsReadAsWritten() {
+    // Spec: README.md > "SQL identifiers and quoting" (datasets without the list are read as
+    // written)
+    // Given: a dataset written before encoding existed, with a real name that looks like an escape
+    fx.sql("CREATE TABLE \"T_x\" (ID INT PRIMARY KEY, \"v_x0020_w\" VARCHAR(10))");
+    fx.write("CRM.dataset.xml", "<dataset><T_x ID=\"1\" v_x0020_w=\"kept\"/></dataset>");
+    // When
+    CliRun run = fx.prepare();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(fx.value("SELECT \"v_x0020_w\" FROM \"T_x\"")).isEqualTo("kept");
+  }
+
+  @Test
   void aMalformedDatasetFailsBeforeThePreHookRuns() {
     // Spec: README.md > idb-prepare (the dataset is validated before any SQL runs)
     // Given: a truncated dataset and a pre hook with a visible effect
