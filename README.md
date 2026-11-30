@@ -357,7 +357,12 @@ IDB_CREDENTIAL_CRM=... idb-prepare --case testdata/regression --environment dev
 ```
 
 
-**Environment portability has constraints:** a dataset captured in DEV is not automatically valid in QA if identifiers collide, referenced records are absent, or environment-specific values differ. The first design target is portable datasets without automatic value transformations; cases must be constructed accordingly. Per-environment datasets or value substitutions are **not currently defined**.
+**Environment portability.** A case captured in one environment (DEV) is applied to others (QA, CI) by these rules:
+
+- **The case carries all the data it needs.** Every record the test reads, including the records the captured rows reference, must be in the case's datasets; nothing is assumed to exist already in the target environment.
+- **Identifiers are those of the source environment.** Rows are applied with the keys they had when captured; InitiumDb never remaps or regenerates them.
+- **The dataset wins.** A row whose primary key already exists in the target is overwritten with the dataset's values; a row that does not exist is inserted. A row of the target that holds the same value of another unique key under a different primary key is not matched: the database rejects the row and the run fails, so such conflicts are resolved in the pre hook.
+- **Everything else is adapted in the SQL hooks:** environment-specific values, conflicting rows, sequences and any other alignment the target needs. InitiumDb has no per-environment datasets and no value substitution or transformation.
 
 ## Connections and secrets
 
@@ -441,10 +446,9 @@ Engine-specific behavior is isolated in a thin per-engine profile (DBUnit data t
 
 ## Open questions
 
-The following items should be settled before considering this README an implementation contract:
+The following item should be settled before considering this README an implementation contract:
 
 1. Whether the configuration directory needs a discovery mechanism beyond `--config-dir` and `~/.initiumdb`.
-2. Portability rules for datasets captured in one environment and applied to another.
 
 ## Security
 
