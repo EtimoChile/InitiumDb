@@ -27,11 +27,7 @@ class PostgresqlHookVariablesTest {
 
   private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine");
 
-  private static final String QUERIES =
-      "schema: app\n"
-          + "tables:\n"
-          + "  - name: customer\n"
-          + "    sql: SELECT * FROM customer ORDER BY customer_id\n";
+  private static final String QUERIES = "schema: app\n" + "tables:\n" + "  - name: customer\n";
 
   /** Every supported type, read from the applied rows. */
   private static final String SET =

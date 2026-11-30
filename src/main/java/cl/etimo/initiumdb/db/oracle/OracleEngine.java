@@ -2,9 +2,11 @@ package cl.etimo.initiumdb.db.oracle;
 
 import cl.etimo.initiumdb.db.DatabaseEngine;
 import cl.etimo.initiumdb.db.FloatingPointDataType;
+import cl.etimo.initiumdb.db.KeyOrder;
 import cl.etimo.initiumdb.db.LocalTimestampDataType;
 import cl.etimo.initiumdb.db.SqlIdentifiers;
 import cl.etimo.initiumdb.db.SqlLiterals;
+import cl.etimo.initiumdb.db.TableOperation;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -14,11 +16,12 @@ import java.sql.Types;
 import java.time.LocalDateTime;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import org.dbunit.database.DatabaseConfig;
+import org.dbunit.dataset.Column;
 import org.dbunit.dataset.datatype.DataType;
 import org.dbunit.dataset.datatype.DataTypeException;
 import org.dbunit.ext.oracle.Oracle10DataTypeFactory;
-import org.dbunit.operation.DatabaseOperation;
 
 /** Oracle profile. */
 public final class OracleEngine implements DatabaseEngine {
@@ -37,8 +40,86 @@ public final class OracleEngine implements DatabaseEngine {
   }
 
   @Override
-  public DatabaseOperation refreshOperation() {
+  public TableOperation refreshOperation() {
     return new OracleMergeOperation();
+  }
+
+  /**
+   * Text keys are ordered by the bytes of their UTF-8 encoding, whatever the database character
+   * set, the session's NLS settings and the column's collation; that is the order of Unicode code
+   * points (DEC-027). {@code CHAR} values are blank-padded to the column length.
+   */
+  @Override
+  public KeyOrder keyOrder(Column column) {
+    return switch (column.getDataType().getSqlType()) {
+      case Types.VARCHAR, Types.NVARCHAR ->
+          new KeyOrder("UTL_I18N.STRING_TO_RAW(%s, 'AL32UTF8')", KeyOrder.CODE_POINTS);
+      case Types.CHAR, Types.NCHAR ->
+          new KeyOrder("UTL_I18N.STRING_TO_RAW(%s, 'AL32UTF8')", KeyOrder.BLANK_PADDED);
+      default -> DatabaseEngine.super.keyOrder(column);
+    };
+  }
+
+  /** {@code ORDER BY} follows {@code NLS_SORT}, which the session language may make linguistic. */
+  @Override
+  public void keyOrderSession(Connection connection) throws SQLException {
+    try (Statement statement = connection.createStatement()) {
+      statement.execute("ALTER SESSION SET NLS_SORT = BINARY");
+    }
+  }
+
+  /**
+   * With a binary {@code NLS_SORT}, {@code CHAR} and {@code VARCHAR2} sort by the bytes of the
+   * database character set; in AL32UTF8 that is the UTF-8 order of {@link #keyOrder}, so the plain
+   * column is used and an index on it can serve the order. Other character sets, and the national
+   * types ({@code NCHAR}, {@code NVARCHAR2}: AL16UTF16 or CESU-8), are converted.
+   */
+  @Override
+  public String keyOrderExpression(Connection connection, String table, Column column)
+      throws SQLException {
+    String type = column.getSqlTypeName() == null ? "" : column.getSqlTypeName();
+    String expression = keyOrder(column).expression();
+    if (Set.of("CHAR", "VARCHAR2").contains(type.toUpperCase(Locale.ROOT))
+        && "AL32UTF8".equals(characterSet(connection))) {
+      return "%s";
+    }
+    return expression;
+  }
+
+  private static String characterSet(Connection connection) throws SQLException {
+    try (Statement statement = connection.createStatement();
+        ResultSet rs =
+            statement.executeQuery(
+                "SELECT VALUE FROM NLS_DATABASE_PARAMETERS WHERE PARAMETER = 'NLS_CHARACTERSET'")) {
+      return rs.next() ? rs.getString(1) : null;
+    }
+  }
+
+  @Override
+  public String locator() {
+    return "ROWIDTOCHAR(ROWID)";
+  }
+
+  @Override
+  public String locatorMatches() {
+    return "ROWID = CHARTOROWID(?)";
+  }
+
+  /** {@code DBMS_LOB.COMPARE} is NULL when either side is, so NULL is handled apart. */
+  @Override
+  public String lobDiffers(String column) {
+    return "("
+        + column
+        + " IS NULL AND ? IS NOT NULL OR "
+        + column
+        + " IS NOT NULL AND ? IS NULL OR DBMS_LOB.COMPARE("
+        + column
+        + ", ?) <> 0)";
+  }
+
+  @Override
+  public boolean emptyTextIsNull() {
+    return true;
   }
 
   /**

@@ -3,9 +3,11 @@ package cl.etimo.initiumdb.db.postgresql;
 import cl.etimo.initiumdb.core.InitiumDbException;
 import cl.etimo.initiumdb.db.DatabaseEngine;
 import cl.etimo.initiumdb.db.FloatingPointDataType;
+import cl.etimo.initiumdb.db.KeyOrder;
 import cl.etimo.initiumdb.db.LocalTimestampDataType;
 import cl.etimo.initiumdb.db.SqlIdentifiers;
 import cl.etimo.initiumdb.db.SqlLiterals;
+import cl.etimo.initiumdb.db.TableOperation;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -18,10 +20,10 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import org.dbunit.database.DatabaseConfig;
+import org.dbunit.dataset.Column;
 import org.dbunit.dataset.datatype.DataType;
 import org.dbunit.dataset.datatype.DataTypeException;
 import org.dbunit.ext.postgresql.PostgresqlDataTypeFactory;
-import org.dbunit.operation.DatabaseOperation;
 
 /** PostgreSQL profile. */
 public final class PostgresqlEngine implements DatabaseEngine {
@@ -39,8 +41,101 @@ public final class PostgresqlEngine implements DatabaseEngine {
   }
 
   @Override
-  public DatabaseOperation refreshOperation() {
+  public TableOperation refreshOperation() {
     return new PostgresqlUpsertOperation();
+  }
+
+  /**
+   * Text keys are ordered by the bytes of their UTF-8 encoding, whatever the database encoding and
+   * the column's collation; that is the order of Unicode code points (DEC-027). {@code char(n)}
+   * ignores trailing spaces, as PostgreSQL compares it; {@code uuid} sorts as its text. Time zone
+   * types are reported as plain timestamps and times by the driver, so they are told apart by name.
+   */
+  @Override
+  public KeyOrder keyOrder(Column column) {
+    String typeName = column.getSqlTypeName() == null ? "" : column.getSqlTypeName();
+    if (isTimestampTz(typeName) || "timetz".equalsIgnoreCase(typeName) || isBitString(typeName)) {
+      return null;
+    }
+    if ("uuid".equalsIgnoreCase(typeName)) {
+      return new KeyOrder("%s", (a, b) -> lower(a).compareTo(lower(b)));
+    }
+    return switch (column.getDataType().getSqlType()) {
+      case Types.VARCHAR ->
+          Set.of("varchar", "text").contains(typeName.toLowerCase(Locale.ROOT))
+              ? new KeyOrder("convert_to(%s, 'UTF8')", KeyOrder.CODE_POINTS)
+              : null;
+      case Types.CHAR ->
+          "bpchar".equalsIgnoreCase(typeName)
+              ? new KeyOrder("convert_to(%s, 'UTF8')", KeyOrder.TRAILING_SPACES_IGNORED)
+              : null;
+      default -> DatabaseEngine.super.keyOrder(column);
+    };
+  }
+
+  /**
+   * Text sorts by its collation. Where that collation already sorts by code point (libc {@code C}
+   * or {@code POSIX}, or the builtin provider), the plain column is used, so an index on it can
+   * serve the order; on a UTF8 database any other collation is replaced by {@code "C"}, which sorts
+   * by UTF-8 bytes; on other encodings the text is converted to UTF-8.
+   */
+  @Override
+  public String keyOrderExpression(Connection connection, String table, Column column)
+      throws SQLException {
+    String expression = keyOrder(column).expression();
+    if (!expression.startsWith("convert_to(")) {
+      return expression;
+    }
+    String sql =
+        "SELECT current_setting('server_encoding'),"
+            + " CASE WHEN a.attcollation = 100 THEN to_jsonb(d) ->> 'datlocprovider'"
+            + " ELSE to_jsonb(co) ->> 'collprovider' END,"
+            + " CASE WHEN a.attcollation = 100 THEN d.datcollate"
+            + " ELSE to_jsonb(co) ->> 'collcollate' END"
+            + " FROM pg_attribute a JOIN pg_collation co ON co.oid = a.attcollation"
+            + " JOIN pg_database d ON d.datname = current_database()"
+            + " WHERE a.attrelid = to_regclass(?) AND a.attname = ?";
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      statement.setString(1, SqlIdentifiers.quote(table));
+      statement.setString(2, column.getColumnName());
+      try (ResultSet rs = statement.executeQuery()) {
+        if (!rs.next() || !"UTF8".equals(rs.getString(1))) {
+          return expression;
+        }
+        String provider = rs.getString(2);
+        String collate = rs.getString(3);
+        boolean codePoint =
+            "b".equals(provider)
+                || (provider == null || "c".equals(provider))
+                    && ("C".equals(collate) || "POSIX".equals(collate));
+        return codePoint ? "%s" : "%s COLLATE \"C\"";
+      }
+    }
+  }
+
+  private static String lower(Object uuid) {
+    return uuid.toString().toLowerCase(Locale.ROOT);
+  }
+
+  @Override
+  public String locator() {
+    return "ctid::text";
+  }
+
+  @Override
+  public String locatorMatches() {
+    return "ctid = CAST(? AS tid)";
+  }
+
+  @Override
+  public String lobDiffers(String column) {
+    return column + " IS DISTINCT FROM ?";
+  }
+
+  /** An identity column {@code GENERATED ALWAYS} accepts the dataset's value only with it. */
+  @Override
+  public String insertOverride() {
+    return " OVERRIDING SYSTEM VALUE";
   }
 
   /**

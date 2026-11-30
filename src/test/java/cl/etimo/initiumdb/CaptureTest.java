@@ -55,10 +55,7 @@ class CaptureTest {
   void capturedDatasetPreservesConfiguredTableOrder() {
     // Spec: README.md > Captured dataset (table order)
     // Given: ACCOUNT is configured before CUSTOMER
-    fx.write(
-        "CRM.queries.yml",
-        "tables:\n  - name: ACCOUNT\n    sql: SELECT * FROM ACCOUNT\n"
-            + "  - name: CUSTOMER\n    sql: SELECT * FROM CUSTOMER ORDER BY CUSTOMER_ID\n");
+    fx.write("CRM.queries.yml", "tables:\n  - name: ACCOUNT\n  - name: CUSTOMER\n");
     // When
     CliRun run = fx.capture();
     // Then
@@ -68,8 +65,8 @@ class CaptureTest {
   }
 
   @Test
-  void aTableWithoutSqlIsCapturedWholeAndKeepsTheConfiguredName() {
-    // Spec: README.md > Capture queries (sql optional, defaults to SELECT * FROM "<name>")
+  void aTableWithoutWhereIsCapturedWholeAndKeepsTheConfiguredName() {
+    // Spec: README.md > Capture queries (where optional, absent means the whole table)
     // Given
     fx.write("CRM.queries.yml", "tables:\n  - name: CUSTOMER\n  - name: ACCOUNT\n");
     // When
@@ -84,7 +81,7 @@ class CaptureTest {
     // Spec: README.md > idb-capture
     // Given
     fx.sql("DELETE FROM ACCOUNT");
-    fx.write("CRM.queries.yml", "tables:\n  - name: ACCOUNT\n    sql: SELECT * FROM ACCOUNT\n");
+    fx.write("CRM.queries.yml", "tables:\n  - name: ACCOUNT\n");
     // When
     CliRun run = fx.capture();
     // Then
@@ -99,8 +96,7 @@ class CaptureTest {
     fx.write("CRM.dataset.xml", "<dataset><CUSTOMER CUSTOMER_ID=\"1\"/></dataset>");
     fx.write(
         "CRM.queries.yml",
-        "tables:\n  - name: CUSTOMER\n    sql: SELECT * FROM CUSTOMER\n"
-            + "  - name: ACCOUNT\n    sql: SELECT * FROM NO_SUCH_TABLE\n");
+        "tables:\n  - name: CUSTOMER\n  - name: ACCOUNT\n    where: NO_SUCH_COLUMN = 1\n");
     // When
     CliRun run = fx.capture();
     // Then
@@ -110,12 +106,13 @@ class CaptureTest {
     assertThat(run.err()).contains("Alias CRM (dev) 1 of 1");
     assertThat(run.err())
         .contains("Table 'ACCOUNT' query failed")
-        .contains("SELECT * FROM NO_SUCH_TABLE");
+        .contains("SELECT * FROM \"ACCOUNT\" WHERE ( NO_SUCH_COLUMN = 1 )");
   }
 
   @Test
   void captureRejectsATableWithoutPrimaryKeyNamingItAndKeepsTheDataset() {
-    // Spec: README.md > idb-capture (every captured table needs a primary key) and DEC-023
+    // Spec: README.md > idb-capture (a table needs a primary key or a declared key), DEC-023 and
+    // DEC-027
     // Given: a keyless table after a valid one, and an existing good dataset
     fx.sql("CREATE TABLE AUDIT_LOG (MESSAGE VARCHAR(30))", "INSERT INTO AUDIT_LOG VALUES ('x')");
     fx.write("CRM.dataset.xml", "<dataset><CUSTOMER CUSTOMER_ID=\"1\"/></dataset>");
@@ -127,18 +124,123 @@ class CaptureTest {
     assertThat(run.err())
         .contains("Alias CRM (dev) 1 of 1")
         .contains("Table 'AUDIT_LOG' has no primary key")
-        .contains("CRM.queries.yml");
+        .contains("as 'key' in CRM.queries.yml");
     assertThat(run.out()).doesNotContain("CUSTOMER:");
     assertThat(fx.read("CRM.dataset.xml"))
         .isEqualTo("<dataset><CUSTOMER CUSTOMER_ID=\"1\"/></dataset>");
   }
 
   @Test
+  void aTableWithoutPrimaryKeyIsCapturedWithItsDeclaredKeyInKeyOrder() {
+    // Spec: README.md > Capture queries (key) and DEC-027
+    // Given: a keyless table, its rows inserted out of key order, duplicates included
+    fx.sql(
+        "CREATE TABLE AUDIT_LOG (SEQ INT, MESSAGE VARCHAR(30))",
+        "INSERT INTO AUDIT_LOG VALUES (3, 'third')",
+        "INSERT INTO AUDIT_LOG VALUES (1, 'first')",
+        "INSERT INTO AUDIT_LOG VALUES (2, 'second')",
+        "INSERT INTO AUDIT_LOG VALUES (1, 'first')");
+    fx.write("CRM.queries.yml", "tables:\n  - name: AUDIT_LOG\n    key: SEQ\n");
+    // When
+    CliRun run = fx.capture();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(run.out()).contains("AUDIT_LOG: 4 row(s)");
+    String dataset = fx.read("CRM.dataset.xml");
+    assertThat(dataset.indexOf("\"second\""))
+        .isGreaterThan(dataset.lastIndexOf("\"first\""))
+        .isLessThan(dataset.indexOf("\"third\""));
+  }
+
+  @Test
+  void rowsAreCapturedInPrimaryKeyOrderWithinTheWhereScope() {
+    // Spec: README.md > Capture queries (where, rows ordered by key)
+    // Given: inserted out of order
+    fx.sql("INSERT INTO CUSTOMER VALUES (999, 'Before', 'ACTIVE')");
+    fx.write(
+        "CRM.queries.yml",
+        "tables:\n  - name: CUSTOMER\n    where: |\n      STATUS = 'ACTIVE' -- every active one\n");
+    // When
+    CliRun run = fx.capture();
+    // Then: the where may end with a line comment
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    String dataset = fx.read("CRM.dataset.xml");
+    assertThat(dataset.indexOf("Before")).isNotNegative().isLessThan(dataset.indexOf("Demo One"));
+  }
+
+  @Test
+  void aQueriesFileWithSqlIsRejectedNamingTheTableAndTheReplacement() {
+    // Spec: README.md > Capture queries ('sql' was removed) and DEC-027
+    // Given
+    fx.write("CRM.dataset.xml", "<dataset/>");
+    fx.write("CRM.queries.yml", "tables:\n  - name: CUSTOMER\n    sql: SELECT * FROM CUSTOMER\n");
+    // When
+    CliRun run = fx.capture();
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err())
+        .contains("Table 'CUSTOMER'")
+        .contains("'sql' is no longer supported")
+        .contains("where: x");
+    assertThat(fx.read("CRM.dataset.xml")).isEqualTo("<dataset/>");
+  }
+
+  @Test
+  void aKeyColumnThatIsNotInTheTableIsRejected() {
+    // Spec: README.md > Capture queries (key)
+    // Given
+    fx.write("CRM.queries.yml", "tables:\n  - name: CUSTOMER\n    key: [NAME, CODE]\n");
+    // When
+    CliRun run = fx.capture();
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err()).contains("CODE").contains("CUSTOMER");
+  }
+
+  @Test
+  void aKeyColumnOfBinaryFloatingPointIsRejected() {
+    // Spec: README.md > Capture queries (key column types) and DEC-027
+    // Given
+    fx.sql("CREATE TABLE READING (VAL DOUBLE PRECISION, NOTE VARCHAR(10))");
+    fx.write("CRM.queries.yml", "tables:\n  - name: READING\n    key: VAL\n");
+    // When
+    CliRun run = fx.capture();
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err()).contains("VAL").contains("READING").contains("cannot be a key");
+  }
+
+  @Test
+  void aTableWithKeyOrDeleteMustAppearOnce() {
+    // Spec: README.md > Capture queries (key, delete)
+    // Given
+    fx.write(
+        "CRM.queries.yml", "tables:\n  - name: CUSTOMER\n    delete: true\n  - name: CUSTOMER\n");
+    // When
+    CliRun run = fx.capture();
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err()).contains("CUSTOMER").contains("more than once");
+  }
+
+  @Test
+  void deleteMustBeTrueOrFalse() {
+    // Spec: README.md > Capture queries (delete)
+    // Given
+    fx.write("CRM.queries.yml", "tables:\n  - name: CUSTOMER\n    delete: yes please\n");
+    // When
+    CliRun run = fx.capture();
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err()).contains("'delete'").contains("CUSTOMER");
+  }
+
+  @Test
   void captureRejectsATableNameThatPrepareCouldNotFind() {
     // Spec: README.md > idb-capture (the table name is where idb-prepare applies the rows) and
     // DEC-023
-    // Given: the query reads an existing table under a name that is not a table
-    fx.write("CRM.queries.yml", "tables:\n  - name: CLIENT\n    sql: SELECT * FROM CUSTOMER\n");
+    // Given: a name that is not a table
+    fx.write("CRM.queries.yml", "tables:\n  - name: CLIENT\n");
     // When
     CliRun run = fx.capture();
     // Then
@@ -180,11 +282,10 @@ class CaptureTest {
   void aNameWithEscapeLikeTextBeyondUnicodeIsAValidNameStoredAsWritten() {
     // Spec: README.md > "SQL identifiers and quoting" (valid XML names are stored as written)
     // Given: eight hex digits that are not a Unicode code point
-    fx.write(
-        "CRM.queries.yml",
-        "tables:\n  - name: CUSTOMER\n"
-            + "    sql: SELECT CUSTOMER_ID, NAME AS \"a_xFFFFFFFF_b\" FROM CUSTOMER"
-            + " WHERE CUSTOMER_ID = 1001\n");
+    fx.sql(
+        "CREATE TABLE NOTE (ID INT PRIMARY KEY, \"a_xFFFFFFFF_b\" VARCHAR(20))",
+        "INSERT INTO NOTE VALUES (1, 'Demo One')");
+    fx.write("CRM.queries.yml", "tables:\n  - name: NOTE\n");
     // When
     CliRun run = fx.capture();
     // Then
@@ -208,18 +309,17 @@ class CaptureTest {
   void aNameThatLooksLikeAnEscapeIsStoredSoItReadsBackAsWritten() {
     // Spec: README.md > "SQL identifiers and quoting" (a name holding an escape is encoded)
     // Given: a column whose real name already contains the text of an escape
-    fx.write(
-        "CRM.queries.yml",
-        "tables:\n  - name: CUSTOMER\n"
-            + "    sql: SELECT CUSTOMER_ID, NAME AS \"a_x0020_b\" FROM CUSTOMER"
-            + " WHERE CUSTOMER_ID = 1001\n");
+    fx.sql(
+        "CREATE TABLE NOTE (ID INT PRIMARY KEY, \"a_x0020_b\" VARCHAR(20))",
+        "INSERT INTO NOTE VALUES (1, 'Demo One')");
+    fx.write("CRM.queries.yml", "tables:\n  - name: NOTE\n");
     // When
     CliRun run = fx.capture();
     // Then
     assertThat(run.exitCode()).as(run.err()).isZero();
     assertThat(fx.read("CRM.dataset.xml"))
         .contains("a_x005F_x0020_b=\"Demo One\"")
-        .contains("idb-encoded=\"CUSTOMER/a_x005F_x0020_b\"")
+        .contains("idb-encoded=\"NOTE/a_x005F_x0020_b\"")
         .doesNotContain(" a_x0020_b=");
   }
 

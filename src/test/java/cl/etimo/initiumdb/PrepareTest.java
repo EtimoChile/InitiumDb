@@ -59,9 +59,7 @@ class PrepareTest {
     // Spec: README.md > Captured dataset (columns are declared even when every value is NULL)
     // Given: a captured row whose STATUS is NULL, then the database drifts
     fx.sql("INSERT INTO CUSTOMER VALUES (1005, 'Only', NULL)");
-    fx.write(
-        "CRM.queries.yml",
-        "tables:\n  - name: CUSTOMER\n    sql: SELECT * FROM CUSTOMER WHERE CUSTOMER_ID = 1005\n");
+    fx.write("CRM.queries.yml", "tables:\n  - name: CUSTOMER\n    where: CUSTOMER_ID = 1005\n");
     assertThat(fx.capture().exitCode()).isZero();
     fx.sql("UPDATE CUSTOMER SET STATUS = 'DRIFT' WHERE CUSTOMER_ID = 1005");
     // When

@@ -1,0 +1,403 @@
+package cl.etimo.initiumdb.integration.postgresql;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import cl.etimo.initiumdb.db.KeyOrder;
+import cl.etimo.initiumdb.db.postgresql.PostgresqlEngine;
+import cl.etimo.initiumdb.integration.EngineScenario;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.List;
+import org.dbunit.dataset.Column;
+import org.dbunit.dataset.datatype.DataType;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/**
+ * Contract: README.md > "Capture queries" ({@code where}, {@code key}, {@code delete}) and DEC-027,
+ * against a disposable PostgreSQL. A table with {@code key} or {@code delete} is merged in Java:
+ * the database returns the scope in the binary order of the key, which must agree with the order
+ * InitiumDb gives the dataset rows; rows identical to the dataset are not written.
+ */
+@Tag("postgresql_integration")
+class PostgresqlKeyedMergeTest {
+
+  private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine");
+
+  @TempDir Path root;
+
+  @BeforeAll
+  static void startDatabase() throws SQLException {
+    POSTGRES.start();
+    execute(
+        "CREATE SCHEMA km",
+        "CREATE TABLE km.audit (seq INT, msg VARCHAR(20))",
+        "CREATE TABLE km.parent (id INT PRIMARY KEY, name VARCHAR(20))",
+        "CREATE TABLE km.child (id INT PRIMARY KEY, parent_id INT REFERENCES km.parent (id))",
+        "CREATE TABLE km.owner (id INT PRIMARY KEY, name VARCHAR(20))",
+        "CREATE TABLE km.item (id INT PRIMARY KEY, owner_id INT REFERENCES km.owner (id)"
+            + " ON DELETE CASCADE)",
+        "CREATE TABLE km.cword (w VARCHAR(20) COLLATE \"C\", note INT)",
+        "CREATE TABLE km.ticket (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+            + " title VARCHAR(20))",
+        // one table per kind of key, none with a primary key
+        "CREATE TABLE km.word (w VARCHAR(20), note INT)",
+        "CREATE TABLE km.code (c CHAR(5), note INT)",
+        "CREATE TABLE km.amount (n NUMERIC(12, 3), note INT)",
+        "CREATE TABLE km.ident (u UUID, note INT)",
+        "CREATE TABLE km.stamp (t TIMESTAMP, d DATE, note INT)",
+        "CREATE TABLE km.reading (v DOUBLE PRECISION, at TIMESTAMPTZ)");
+  }
+
+  @AfterAll
+  static void stopDatabase() {
+    POSTGRES.stop();
+  }
+
+  @BeforeEach
+  void emptyTables() throws SQLException {
+    execute(
+        "DELETE FROM km.audit",
+        "DELETE FROM km.child",
+        "DELETE FROM km.parent",
+        "DELETE FROM km.item",
+        "DELETE FROM km.owner",
+        "DELETE FROM km.ticket",
+        "DELETE FROM km.word",
+        "DELETE FROM km.cword",
+        "DELETE FROM km.code",
+        "DELETE FROM km.amount",
+        "DELETE FROM km.ident",
+        "DELETE FROM km.stamp");
+  }
+
+  private static Connection connection() throws SQLException {
+    return DriverManager.getConnection(
+        POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+  }
+
+  private static void execute(String... statements) throws SQLException {
+    try (Connection c = connection();
+        Statement s = c.createStatement()) {
+      for (String statement : statements) {
+        s.execute(statement);
+      }
+    }
+  }
+
+  private static String scalar(String query) throws SQLException {
+    try (Connection c = connection();
+        Statement s = c.createStatement();
+        ResultSet rs = s.executeQuery(query)) {
+      return rs.next() ? rs.getString(1) : null;
+    }
+  }
+
+  /** The rows of {@code km.audit}, sorted, as {@code seq=msg} pairs. */
+  private static String audit() throws SQLException {
+    return scalar("SELECT string_agg(seq || '=' || msg, ',' ORDER BY seq, msg) FROM km.audit");
+  }
+
+  private EngineScenario scenario(String queries, String dataset) throws Exception {
+    EngineScenario scenario =
+        new EngineScenario(
+            root,
+            "postgresql",
+            POSTGRES.getJdbcUrl(),
+            POSTGRES.getUsername(),
+            POSTGRES.getPassword(),
+            "schema: km\ntables:\n" + queries);
+    if (dataset != null) {
+      Files.writeString(
+          scenario.dataset(), "<dataset>\n" + dataset + "</dataset>\n", StandardCharsets.UTF_8);
+    }
+    return scenario;
+  }
+
+  @Test
+  void aTableWithoutPrimaryKeyIsMergedByItsKeyWithinTheWhereScope() throws Exception {
+    // Spec: README.md > Capture queries (key, delete) and DEC-027
+    // Given: the target has one duplicate too many, a changed row, an extra row and a row outside
+    // the scope; the dataset holds a duplicate pair
+    execute(
+        "INSERT INTO km.audit VALUES (1, 'a'), (1, 'a'), (1, 'a'), (2, 'old'), (4, 'gone'),"
+            + " (200, 'outside')");
+    EngineScenario scenario =
+        scenario(
+            "  - name: audit\n    where: seq < 100\n    key: seq\n    delete: true\n",
+            "<audit seq=\"1\" msg=\"a\"/>\n<audit seq=\"1\" msg=\"a\"/>\n"
+                + "<audit seq=\"2\" msg=\"b\"/>\n<audit seq=\"3\" msg=\"c\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+    EngineScenario.Result again = scenario.prepare();
+
+    // Then: no table of the case references audit, so its extra rows go in the same pass
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("merged by key: audit")
+        .contains("audit: merged by key seq: 2 unchanged, 1 updated, 1 inserted, 2 deleted");
+    assertThat(audit()).isEqualTo("1=a,1=a,2=b,3=c,200=outside");
+    assertThat(again.out())
+        .contains("audit: merged by key seq: 4 unchanged, 0 updated, 0 inserted, 0 deleted");
+  }
+
+  @Test
+  void aDatasetWhoseRowsAreNotInKeyOrderIsRejectedNamingTheRow() throws Exception {
+    // Spec: DEC-027 (the dataset is read as a stream, in the order idb-capture writes it)
+    // Given
+    EngineScenario scenario =
+        scenario(
+            "  - name: audit\n    key: seq\n",
+            "<audit seq=\"1\" msg=\"a\"/>\n<audit seq=\"3\" msg=\"c\"/>\n"
+                + "<audit seq=\"2\" msg=\"b\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then
+    assertThat(prepared.exitCode()).isEqualTo(1);
+    assertThat(prepared.err())
+        .contains("'audit'")
+        .contains("row 3 of the dataset comes before the previous row");
+  }
+
+  @Test
+  void aTableLargerThanABatchIsMergedWhileItsTargetIsStillBeingRead() throws Exception {
+    // Spec: DEC-027 (the target is read on its own connection while batches are committed)
+    // Given: 1500 target rows, half of them changed in the dataset, 100 new and 100 extra
+    execute(
+        "INSERT INTO km.audit SELECT s, 'v' || s FROM generate_series(1, 1500) s",
+        "INSERT INTO km.audit SELECT s, 'x' FROM generate_series(1601, 1700) s");
+    StringBuilder dataset = new StringBuilder();
+    for (int seq = 1; seq <= 1600; seq++) {
+      String msg = seq > 1500 ? "new" : seq % 2 == 0 ? "w" + seq : "v" + seq;
+      dataset.append("<audit seq=\"").append(seq).append("\" msg=\"").append(msg).append("\"/>\n");
+    }
+    EngineScenario scenario =
+        scenario("  - name: audit\n    key: seq\n    delete: true\n", dataset.toString());
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains(
+            "audit: merged by key seq: 750 unchanged, 750 updated, 100 inserted, 100 deleted");
+    assertThat(scalar("SELECT count(*) FROM km.audit")).isEqualTo("1600");
+    assertThat(scalar("SELECT count(*) FROM km.audit WHERE msg = 'w' || seq")).isEqualTo("750");
+  }
+
+  @Test
+  void withoutDeleteTheTargetRowsMissingFromTheDatasetAreKept() throws Exception {
+    // Spec: README.md > Capture queries (key without delete)
+    // Given
+    execute("INSERT INTO km.audit VALUES (1, 'old'), (9, 'extra')");
+    EngineScenario scenario =
+        scenario("  - name: audit\n    key: seq\n", "<audit seq=\"1\" msg=\"new\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("0 unchanged, 1 updated, 0 inserted, 1 not in the dataset, kept");
+    assertThat(audit()).isEqualTo("1=new,9=extra");
+  }
+
+  @Test
+  void aParentWhoseChildInTheCaseDoesNotCascadeIsDeletedAfterEveryTable() throws Exception {
+    // Spec: DEC-027 (deletes wait while a child in the case references the table without cascade)
+    // Given: the target has a parent and its child that the dataset no longer holds
+    execute(
+        "INSERT INTO km.parent VALUES (1, 'kept'), (2, 'gone')",
+        "INSERT INTO km.child VALUES (10, 1), (20, 2)");
+    EngineScenario scenario =
+        scenario(
+            "  - name: parent\n    delete: true\n  - name: child\n    delete: true\n",
+            "<parent id=\"1\" name=\"kept\"/>\n<child id=\"10\" parent_id=\"1\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: the child, which nothing references, loses its row in its own pass
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    String out = prepared.out();
+    assertThat(out)
+        .contains("parent: merged by key id: 1 unchanged, 0 updated, 0 inserted, 1 to delete");
+    assertThat(
+            out.indexOf("child: merged by key id: 1 unchanged, 0 updated, 0 inserted, 1 deleted"))
+        .isNotNegative()
+        .isLessThan(out.indexOf("parent: 1 deleted"));
+    assertThat(scalar("SELECT string_agg(id::text, ',' ORDER BY id) FROM km.parent"))
+        .isEqualTo("1");
+    assertThat(scalar("SELECT string_agg(id::text, ',' ORDER BY id) FROM km.child"))
+        .isEqualTo("10");
+  }
+
+  @Test
+  void aParentWhoseChildrenDeleteInCascadeIsDeletedInItsOwnPass() throws Exception {
+    // Spec: DEC-027 (every reference from the case is ON DELETE CASCADE)
+    // Given
+    execute(
+        "INSERT INTO km.owner VALUES (1, 'kept'), (2, 'gone')",
+        "INSERT INTO km.item VALUES (10, 1), (20, 2)");
+    EngineScenario scenario =
+        scenario(
+            "  - name: owner\n    delete: true\n  - name: item\n    delete: true\n",
+            "<owner id=\"1\" name=\"kept\"/>\n<item id=\"10\" owner_id=\"1\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: the cascade has already removed the child row when its table is read
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("owner: merged by key id: 1 unchanged, 0 updated, 0 inserted, 1 deleted")
+        .contains("item: merged by key id: 1 unchanged, 0 updated, 0 inserted, 0 deleted");
+    assertThat(scalar("SELECT string_agg(id::text, ',' ORDER BY id) FROM km.owner")).isEqualTo("1");
+    assertThat(scalar("SELECT string_agg(id::text, ',' ORDER BY id) FROM km.item")).isEqualTo("10");
+  }
+
+  @Test
+  void aTableWithDeleteThatHasNoRowsInTheDatasetLosesItsWholeScope() throws Exception {
+    // Spec: DEC-027 (a capture writes no element for an empty table)
+    // Given: an empty scope captured, then rows added to it
+    EngineScenario scenario =
+        scenario("  - name: audit\n    where: seq < 100\n    key: seq\n    delete: true\n", null);
+    EngineScenario.Result captured = scenario.capture();
+    execute("INSERT INTO km.audit VALUES (1, 'new'), (500, 'outside')");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then
+    assertThat(captured.exitCode()).as(captured.err()).isZero();
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("audit: merged by key seq: 0 unchanged, 0 updated, 0 inserted, 1 deleted");
+    assertThat(audit()).isEqualTo("500=outside");
+  }
+
+  @Test
+  void anIdentityColumnIsInsertedWithTheDatasetValue() throws Exception {
+    // Spec: DEC-027 (inserted with the database's override of generated values)
+    // Given
+    EngineScenario scenario =
+        scenario(
+            "  - name: ticket\n    delete: true\n",
+            "<ticket id=\"5\" title=\"five\"/>\n<ticket id=\"7\" title=\"seven\"/>\n");
+    execute("INSERT INTO km.ticket (id, title) OVERRIDING SYSTEM VALUE VALUES (7, 'changed')");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(scalar("SELECT string_agg(id || '=' || title, ',' ORDER BY id) FROM km.ticket"))
+        .isEqualTo("5=five,7=seven");
+  }
+
+  @Test
+  void theDatabaseOrderOfEveryKeyTypeAgreesWithTheOrderOfTheDataset() throws Exception {
+    // Spec: DEC-027 (binary key order in the database and the same order in Java)
+    // Given: keys whose collation order differs from their binary order, NULLs and duplicates
+    execute(
+        "INSERT INTO km.word VALUES ('a', 1), ('B', 2), ('á', 3), ('Á', 4), ('ñ', 5), ('n', 6),"
+            + " ('z', 7), ('😀', 8), ('𝄞', 9), ('', 10), (NULL, 11), ('a ', 12), ('ab', 13),"
+            + " ('Z', 14), ('~', 15), ('a', 16), ('�', 17), ('ｚ', 18)",
+        "INSERT INTO km.code VALUES ('a', 1), ('a  ', 2), ('b', 3), ('A', 4), (NULL, 5), ('', 6),"
+            + " (' a', 7)",
+        "INSERT INTO km.amount VALUES (-10, 1), (-1.5, 2), (-1.50, 3), (0, 4), (0.001, 5),"
+            + " (2, 6), (10, 7), (10.000, 8), (NULL, 9), (-0.001, 10), (999999999.999, 11)",
+        "INSERT INTO km.ident VALUES ('A0000000-0000-0000-0000-000000000000', 1),"
+            + " ('0fffffff-ffff-ffff-ffff-ffffffffffff', 2), ('b0000000-0000-0000-0000-000000000000',"
+            + " 3), (NULL, 4)",
+        "INSERT INTO km.stamp VALUES ('2024-01-01 10:00:00.5', '2024-01-01', 1),"
+            + " ('1969-12-31 23:59:59', '1969-12-31', 2), ('2024-01-01 10:00:00.25', '2024-01-01',"
+            + " 3), (NULL, NULL, 4)");
+    EngineScenario scenario =
+        scenario(
+            "  - name: word\n    key: w\n    delete: true\n"
+                + "  - name: code\n    key: c\n    delete: true\n"
+                + "  - name: amount\n    key: n\n    delete: true\n"
+                + "  - name: ident\n    key: u\n    delete: true\n"
+                + "  - name: stamp\n    key: [t, d]\n    delete: true\n",
+            null);
+    EngineScenario.Result captured = scenario.capture();
+
+    // When: applied over the rows it was captured from
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: every row is matched with itself
+    assertThat(captured.exitCode()).as(captured.err()).isZero();
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("word: merged by key w: 18 unchanged, 0 updated, 0 inserted, 0 deleted")
+        .contains("code: merged by key c: 7 unchanged, 0 updated, 0 inserted, 0 deleted")
+        .contains("amount: merged by key n: 11 unchanged, 0 updated, 0 inserted, 0 deleted")
+        .contains("ident: merged by key u: 4 unchanged, 0 updated, 0 inserted, 0 deleted")
+        .contains("stamp: merged by key t, d: 4 unchanged, 0 updated, 0 inserted, 0 deleted");
+  }
+
+  @Test
+  void aTextKeyIsOrderedAsStoredWhenItsCollationSortsByCodePoint() throws Exception {
+    // Spec: DEC-027 (the native order is used where it equals the canonical order)
+    // Given: a column with the C collation and one with the database's linguistic default
+    execute(
+        "INSERT INTO km.cword VALUES ('a', 1), ('B', 2), ('á', 3), ('😀', 4), (NULL, 5), ('Z', 6)");
+    PostgresqlEngine engine = new PostgresqlEngine();
+    String c;
+    String linguistic;
+    try (Connection connection = connection()) {
+      engine.useSchema(connection, "km");
+      c = KeyOrder.orderBy(engine, connection, "cword", List.of(text("w")));
+      linguistic = KeyOrder.orderBy(engine, connection, "word", List.of(text("w")));
+    }
+    EngineScenario scenario = scenario("  - name: cword\n    key: w\n    delete: true\n", null);
+    EngineScenario.Result captured = scenario.capture();
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: the plain column can be served by an index; the other is ordered with COLLATE "C"
+    assertThat(c).isEqualTo("\"w\" NULLS LAST");
+    assertThat(linguistic).isEqualTo("\"w\" COLLATE \"C\" NULLS LAST");
+    assertThat(captured.exitCode()).as(captured.err()).isZero();
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("cword: merged by key w: 6 unchanged, 0 updated, 0 inserted, 0 deleted");
+  }
+
+  private static Column text(String name) {
+    return new Column(name, DataType.VARCHAR, "varchar", Column.NULLABLE);
+  }
+
+  @Test
+  void aKeyThatCannotBeOrderedTheSameWayIsRejectedBeforeAnythingIsWritten() throws Exception {
+    // Spec: DEC-027 (floating-point and time zone keys are rejected)
+    // Given
+    EngineScenario floating = scenario("  - name: reading\n    key: v\n", "<reading v=\"1.5\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = floating.prepare();
+
+    // Then
+    assertThat(prepared.exitCode()).isEqualTo(1);
+    assertThat(prepared.err()).contains("'v'").contains("cannot be a key");
+    assertThat(scalar("SELECT count(*) FROM km.reading")).isEqualTo("0");
+  }
+}
