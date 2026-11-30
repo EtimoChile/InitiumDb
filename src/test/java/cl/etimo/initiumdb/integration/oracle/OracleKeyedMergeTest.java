@@ -56,7 +56,9 @@ class OracleKeyedMergeTest {
         "CREATE TABLE KM.CODE (C CHAR(5 CHAR), NOTE NUMBER(5))",
         "CREATE TABLE KM.AMOUNT (N NUMBER(12, 3), NOTE NUMBER(5))",
         "CREATE TABLE KM.STAMP (T TIMESTAMP, D DATE, NOTE NUMBER(5))",
-        "CREATE TABLE KM.READING (V BINARY_DOUBLE)");
+        "CREATE TABLE KM.READING (V BINARY_DOUBLE)",
+        "CREATE TABLE KM.NODE (ID NUMBER(10) PRIMARY KEY, PARENT_ID NUMBER(10) REFERENCES"
+            + " KM.NODE (ID))");
   }
 
   @AfterAll
@@ -77,7 +79,8 @@ class OracleKeyedMergeTest {
         "DELETE FROM KM.NWORD",
         "DELETE FROM KM.CODE",
         "DELETE FROM KM.AMOUNT",
-        "DELETE FROM KM.STAMP");
+        "DELETE FROM KM.STAMP",
+        "DELETE FROM KM.NODE");
   }
 
   /** The disposable instance's {@code system} account sets up and checks the data. */
@@ -389,5 +392,29 @@ class OracleKeyedMergeTest {
     assertThat(prepared.exitCode()).isEqualTo(1);
     assertThat(prepared.err()).contains("'V'").contains("cannot be a key");
     assertThat(scalar("SELECT COUNT(*) FROM KM.READING")).isEqualTo("0");
+  }
+
+  @Test
+  void rowsOfATableThatReferencesItselfAreDeletedChildrenFirst() throws Exception {
+    // Spec: DEC-027 (a table referencing itself deletes a row once no other row references it)
+    // Given: a chain 1 <- 2 <- 3 whose children have higher keys, a row 5 that references the
+    // higher row 6, and a row 10 kept by the dataset
+    execute(
+        "INSERT INTO KM.NODE VALUES (1, NULL)",
+        "INSERT INTO KM.NODE VALUES (2, 1)",
+        "INSERT INTO KM.NODE VALUES (3, 2)",
+        "INSERT INTO KM.NODE VALUES (6, NULL)",
+        "INSERT INTO KM.NODE VALUES (5, 6)",
+        "INSERT INTO KM.NODE VALUES (10, NULL)");
+    EngineScenario scenario = scenario("  - name: NODE\n    delete: true\n", "<NODE ID=\"10\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: every extra row is deleted without breaking the reference
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out()).contains("NODE: 5 deleted");
+    assertThat(scalar("SELECT COUNT(*) FROM KM.NODE")).isEqualTo("1");
+    assertThat(scalar("SELECT ID FROM KM.NODE")).isEqualTo("10");
   }
 }

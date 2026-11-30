@@ -54,6 +54,7 @@ class PostgresqlKeyedMergeTest {
         "CREATE TABLE km.part_child () INHERITS (km.part)",
         // a chain of three tables, none deleting in cascade
         "CREATE TABLE km.root (id INT PRIMARY KEY)",
+        "CREATE TABLE km.node (id INT PRIMARY KEY, parent_id INT REFERENCES km.node (id))",
         "CREATE TABLE km.mid (id INT PRIMARY KEY, root_id INT REFERENCES km.root (id))",
         "CREATE TABLE km.leaf (id INT PRIMARY KEY, mid_id INT REFERENCES km.mid (id))",
         "CREATE TABLE km.ticket (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
@@ -87,6 +88,7 @@ class PostgresqlKeyedMergeTest {
         "DELETE FROM km.leaf",
         "DELETE FROM km.mid",
         "DELETE FROM km.root",
+        "DELETE FROM km.node",
         "DELETE FROM km.code",
         "DELETE FROM km.amount",
         "DELETE FROM km.ident",
@@ -481,5 +483,22 @@ class PostgresqlKeyedMergeTest {
     assertThat(scalar("SELECT count(*) FROM km.root")).isEqualTo("0");
     assertThat(scalar("SELECT string_agg(id::text, ',') FROM km.mid")).isEqualTo("11");
     assertThat(scalar("SELECT string_agg(id::text, ',') FROM km.leaf")).isEqualTo("101");
+  }
+
+  @Test
+  void rowsOfATableThatReferencesItselfAreDeletedChildrenFirst() throws Exception {
+    // Spec: DEC-027 (a table referencing itself deletes a row once no other row references it)
+    // Given: a chain 1 <- 2 <- 3 whose children have higher keys, a row 5 that references the
+    // higher row 6, and a row 10 kept by the dataset
+    execute("INSERT INTO km.node VALUES (1, NULL), (2, 1), (3, 2), (6, NULL), (5, 6), (10, NULL)");
+    EngineScenario scenario = scenario("  - name: node\n    delete: true\n", "<node id=\"10\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: every extra row is deleted without breaking the reference
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out()).contains("node: 5 deleted");
+    assertThat(scalar("SELECT string_agg(id::text, ',') FROM km.node")).isEqualTo("10");
   }
 }

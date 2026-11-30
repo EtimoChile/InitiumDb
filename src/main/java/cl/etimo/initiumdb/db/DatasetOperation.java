@@ -154,8 +154,12 @@ public final class DatasetOperation extends AbstractOperation {
     }
   }
 
-  /** The rows of one table to delete, by locator, once every table has been applied. */
-  private record Deletion(String table, LocatorList locators) {}
+  /**
+   * The rows of one table to delete, by locator, once every table has been applied; {@code guard}
+   * is the condition that no other row references the row deleted through a foreign key of the
+   * table to itself, or {@code null} when it has none.
+   */
+  private record Deletion(String table, LocatorList locators, String guard) {}
 
   /** A target row: its locator and the values of the columns read. */
   private record Target(String locator, Object[] values) {}
@@ -199,7 +203,7 @@ public final class DatasetOperation extends AbstractOperation {
       extra = writes.deleted + " deleted";
     } else {
       extra = writes.extra + " to delete";
-      deferred.add(new Deletion(scope.name(), writes.later));
+      deferred.add(new Deletion(scope.name(), writes.later, unreferenced(writer, dbMeta)));
     }
     report.accept(
         "  "
@@ -255,6 +259,60 @@ public final class DatasetOperation extends AbstractOperation {
       }
     }
     return false;
+  }
+
+  /**
+   * The condition, on the row deleted as {@code idb_row}, that no other row of the table references
+   * it through a foreign key of the table to itself; {@code null} when the table has none.
+   */
+  private static String unreferenced(Connection connection, ITableMetaData table)
+      throws SQLException, DataSetException {
+    String name = table.getTableName();
+    String owner = connection.getSchema();
+    // the column pairs of each foreign key, by name (by position when the driver gives none)
+    Map<String, List<String[]>> keys = new LinkedHashMap<>();
+    int unnamed = 0;
+    try (ResultSet imported = connection.getMetaData().getImportedKeys(null, owner, name)) {
+      while (imported.next()) {
+        String parentSchema = imported.getString("PKTABLE_SCHEM");
+        boolean sameSchema =
+            owner == null || parentSchema == null || owner.equalsIgnoreCase(parentSchema);
+        if (!sameSchema || !name.equalsIgnoreCase(imported.getString("PKTABLE_NAME"))) {
+          continue;
+        }
+        String key = imported.getString("FK_NAME");
+        if (key == null) {
+          unnamed += imported.getShort("KEY_SEQ") == 1 ? 1 : 0;
+          key = "#" + unnamed;
+        }
+        keys.computeIfAbsent(key, k -> new ArrayList<>())
+            .add(
+                new String[] {
+                  SqlIdentifiers.quote(imported.getString("FKCOLUMN_NAME")),
+                  SqlIdentifiers.quote(imported.getString("PKCOLUMN_NAME"))
+                });
+      }
+    }
+    if (keys.isEmpty()) {
+      return null;
+    }
+    List<String> references = new ArrayList<>();
+    for (List<String[]> pairs : keys.values()) {
+      List<String> refers = new ArrayList<>();
+      List<String> same = new ArrayList<>();
+      for (String[] pair : pairs) {
+        refers.add("idb_ref." + pair[0] + " = idb_row." + pair[1]);
+        // the referenced columns are unique: equal only on the row itself
+        same.add("idb_ref." + pair[1] + " = idb_row." + pair[1]);
+      }
+      references.add(
+          "(" + String.join(" AND ", refers) + " AND NOT (" + String.join(" AND ", same) + "))");
+    }
+    return "NOT EXISTS (SELECT 1 FROM "
+        + SqlIdentifiers.quote(name)
+        + " idb_ref WHERE "
+        + String.join(" OR ", references)
+        + ")";
   }
 
   private Shape shape(String name, ITable table, ITableMetaData dbMeta, List<Column> keys)
@@ -755,41 +813,102 @@ public final class DatasetOperation extends AbstractOperation {
     return "DELETE FROM " + SqlIdentifiers.quote(table) + " WHERE " + engine.locatorMatches();
   }
 
-  /** The deferred deletes of one table, in batches, each committed (DEC-022). */
+  /**
+   * The deferred deletes of one table, in batches, each committed (DEC-022). When the table
+   * references itself, a row is deleted only once no other row references it: each round goes from
+   * the last row to the first and keeps for the next round the rows still referenced, so a child
+   * row is always deleted before its parent. When a round deletes nothing, the rows left are
+   * deleted without the condition, and the database reports a row still referenced.
+   */
   private void delete(Connection connection, Deletion deletion) throws SQLException {
-    if (deletion.locators().size() == 0) {
+    long expected = deletion.locators().size();
+    if (expected == 0) {
       return;
     }
-    long[] deleted = {0};
-    try (PreparedStatement statement = connection.prepareStatement(deleteSql(deletion.table()))) {
-      int[] pending = {0};
-      deletion
-          .locators()
-          .forEach(
-              locator -> {
-                engine.bindLocator(statement, 1, locator);
-                statement.addBatch();
-                if (++pending[0] == BatchedUpsertOperation.BATCH_SIZE) {
-                  deleted[0] += changed(statement);
-                  DbUnitRefreshOperation.commitIfManual(connection);
-                  pending[0] = 0;
-                }
-              });
-      if (pending[0] > 0) {
-        deleted[0] += changed(statement);
-        DbUnitRefreshOperation.commitIfManual(connection);
+    String table = deletion.table();
+    long deleted = 0;
+    try {
+      LocatorList remaining = deletion.locators();
+      while (deletion.guard() != null && remaining.size() > 0) {
+        LocatorList referenced = new LocatorList();
+        String sql =
+            "DELETE FROM "
+                + SqlIdentifiers.quote(table)
+                + " idb_row WHERE "
+                + engine.locatorMatches()
+                + " AND "
+                + deletion.guard();
+        long round = deleteBatches(connection, sql, remaining, referenced);
+        deleted += round;
+        if (round == 0) {
+          break;
+        }
+        remaining = referenced;
+      }
+      if (remaining.size() > 0) {
+        deleted += deleteBatches(connection, deleteSql(table), remaining, null);
       }
     } catch (SQLException e) {
-      throw BatchedUpsertOperation.inTable(deletion.table(), e);
+      throw BatchedUpsertOperation.inTable(table, e);
     }
-    long expected = deletion.locators().size();
     // a row changed since it was read has another locator (PostgreSQL) and is not deleted
     report.accept(
         "  "
-            + deletion.table()
+            + table
             + ": "
-            + (deleted[0] == expected ? deleted[0] : deleted[0] + " of " + expected)
+            + (deleted == expected ? deleted : deleted + " of " + expected)
             + " deleted");
+  }
+
+  /**
+   * Deletes the rows of {@code locators} with {@code sql} and returns how many it deleted. With a
+   * {@code referenced} list, the locators are visited from the last to the first and each one that
+   * deletes nothing is added to it.
+   */
+  private long deleteBatches(
+      Connection connection, String sql, LocatorList locators, LocatorList referenced)
+      throws SQLException {
+    long[] deleted = {0};
+    List<String> pending = new ArrayList<>();
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      LocatorList.Visitor visitor =
+          locator -> {
+            engine.bindLocator(statement, 1, locator);
+            statement.addBatch();
+            pending.add(locator);
+            if (pending.size() == BatchedUpsertOperation.BATCH_SIZE) {
+              deleted[0] += deleteBatch(statement, pending, referenced);
+              DbUnitRefreshOperation.commitIfManual(connection);
+            }
+          };
+      if (referenced == null) {
+        locators.forEach(visitor);
+      } else {
+        locators.forEachReversed(visitor);
+      }
+      if (!pending.isEmpty()) {
+        deleted[0] += deleteBatch(statement, pending, referenced);
+        DbUnitRefreshOperation.commitIfManual(connection);
+      }
+    }
+    return deleted[0];
+  }
+
+  private static long deleteBatch(
+      PreparedStatement statement, List<String> pending, LocatorList referenced)
+      throws SQLException {
+    int[] counts = statement.executeBatch();
+    long deleted = 0;
+    for (int i = 0; i < counts.length; i++) {
+      // a driver that does not report the count reports success
+      if (counts[i] == Statement.SUCCESS_NO_INFO || counts[i] > 0) {
+        deleted += counts[i] == Statement.SUCCESS_NO_INFO ? 1 : counts[i];
+      } else if (referenced != null && i < pending.size()) {
+        referenced.add(pending.get(i));
+      }
+    }
+    pending.clear();
+    return deleted;
   }
 
   private static void bind(PreparedStatement statement, int index, Column column, Object value)
