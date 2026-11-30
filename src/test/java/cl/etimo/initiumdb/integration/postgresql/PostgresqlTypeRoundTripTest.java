@@ -3,7 +3,6 @@ package cl.etimo.initiumdb.integration.postgresql;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import cl.etimo.initiumdb.integration.EngineScenario;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -209,34 +208,16 @@ class PostgresqlTypeRoundTripTest {
 
   // ---- control characters ----
 
-  @Test
-  void textWithAControlCharacterFailsTheCaptureAndKeepsThePreviousDataset() throws Exception {
-    // Spec: README.md > "Captured dataset" (XML 1.0 cannot hold most control characters)
-    // Given: a previous dataset, and a row whose text holds U+0001
-    execute(
-        "DROP TABLE IF EXISTS idb_types.typed",
-        "CREATE TABLE idb_types.typed (id INT PRIMARY KEY, v TEXT)",
-        "INSERT INTO idb_types.typed VALUES (1, 'ok'), (2, E'secret\\x01value')");
-    EngineScenario scenario =
-        new EngineScenario(
-            root,
-            "postgresql",
-            POSTGRES.getJdbcUrl(),
-            POSTGRES.getUsername(),
-            POSTGRES.getPassword(),
-            QUERIES.replace(
-                "name: typed\n", "name: typed\n    sql: SELECT * FROM typed ORDER BY id\n"));
-    Files.writeString(scenario.dataset(), "<dataset/>");
-
-    // When
-    EngineScenario.Result captured = scenario.capture();
-
-    // Then: the cell is named, the value is not shown, and the dataset is untouched
-    assertThat(captured.exitCode()).isEqualTo(1);
-    assertThat(captured.err())
-        .contains("Table 'typed', column 'v', row 2 holds character U+0001")
-        .doesNotContain("secret");
-    assertThat(scenario.readDataset()).isEqualTo("<dataset/>");
+  @ParameterizedTest
+  @ValueSource(strings = {"optimized", "dbunit"})
+  void textWithControlCharactersIsStoredEscapedAndKeptExactly(String refresh) throws Exception {
+    // Spec: README.md > "Captured dataset" (text XML 1.0 cannot hold is stored escaped)
+    // Given: U+0001 and ESC, next to text that looks like an escape
+    assertRoundTrip(
+        "TEXT",
+        "E'secret\\x01value\\x1b_x0041_'",
+        "encode(convert_to(%s, 'UTF8'), 'hex')",
+        refresh);
   }
 
   // ---- binary and large values ----

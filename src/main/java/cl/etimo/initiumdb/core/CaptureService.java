@@ -161,6 +161,7 @@ public final class CaptureService {
     try {
       Map<String, Set<String>> columns = new LinkedHashMap<>();
       Set<String> encoded = new LinkedHashSet<>();
+      Set<String> escaped = new LinkedHashSet<>();
       try (Writer stream =
           new SurrogatePairWriter(
               new OutputStreamWriter(Files.newOutputStream(temp), StandardCharsets.UTF_8))) {
@@ -168,7 +169,7 @@ public final class CaptureService {
         writer.startDataSet();
         for (TableQuery table : queries.tables()) {
           long start = System.nanoTime();
-          long rows = writeTable(connection, dbunit, table, writer, columns, encoded);
+          long rows = writeTable(connection, dbunit, table, writer, columns, encoded, escaped);
           out.println(
               "  "
                   + table.name()
@@ -180,8 +181,11 @@ public final class CaptureService {
         writer.endDataSet();
       }
       // Flat XML omits NULLs, so the columns are also declared in an internal DTD; the root
-      // element lists the names stored encoded (DEC-025)
-      DatasetColumns.writeWithDtd(temp, withDtd, columns, DatasetNames.attribute(encoded));
+      // element lists the names stored encoded (DEC-025) and the columns whose values are (DEC-026)
+      Map<String, String> root = new LinkedHashMap<>();
+      root.put(DatasetNames.ATTRIBUTE, String.join(" ", encoded));
+      root.put(DatasetValues.ATTRIBUTE, String.join(" ", escaped));
+      DatasetColumns.writeWithDtd(temp, withDtd, columns, root);
       Files.move(withDtd, absolute, StandardCopyOption.REPLACE_EXISTING);
     } finally {
       Files.deleteIfExists(temp);
@@ -195,10 +199,11 @@ public final class CaptureService {
       TableQuery table,
       FlatXmlWriter writer,
       Map<String, Set<String>> columns,
-      Set<String> encoded)
+      Set<String> encoded,
+      Set<String> escaped)
       throws SQLException, DatabaseUnitException {
     try {
-      return streamTable(connection, dbunit, table, writer, columns, encoded);
+      return streamTable(connection, dbunit, table, writer, columns, encoded, escaped);
     } catch (SQLException e) {
       throw failed("Table '" + table.name() + "' query", table.sql(), e);
     }
@@ -210,7 +215,8 @@ public final class CaptureService {
       TableQuery table,
       FlatXmlWriter writer,
       Map<String, Set<String>> declared,
-      Set<String> encoded)
+      Set<String> encoded,
+      Set<String> escaped)
       throws SQLException, DatabaseUnitException {
     try (Statement statement = connection.createStatement()) {
       statement.setFetchSize(FETCH_SIZE);
@@ -224,13 +230,18 @@ public final class CaptureService {
         for (Column column : stored.getColumns()) {
           names.add(column.getColumnName());
         }
+        String[] entries = new String[columns.length];
+        for (int i = 0; i < columns.length; i++) {
+          entries[i] = stored.getTableName() + "/" + stored.getColumns()[i].getColumnName();
+        }
         writer.startTable(stored);
         long rows = 0;
         while (rs.next()) {
           Object[] values = new Object[columns.length];
           for (int i = 0; i < columns.length; i++) {
-            values[i] = columns[i].getDataType().getSqlValue(i + 1, rs);
-            requireXmlText(values[i], table.name(), columns[i].getColumnName(), rows + 1);
+            // Text XML cannot hold is escaped, and its column listed (DEC-026)
+            Object value = columns[i].getDataType().getSqlValue(i + 1, rs);
+            values[i] = DatasetValues.encode(value, entries[i], escaped);
           }
           writer.row(values);
           rows++;
@@ -239,44 +250,6 @@ public final class CaptureService {
         return rows;
       }
     }
-  }
-
-  /**
-   * XML 1.0 cannot hold most control characters, not even as character references, so a dataset
-   * holding one could not be read by {@code idb-prepare}. The value itself is not shown: it may be
-   * personal data.
-   */
-  private static void requireXmlText(Object value, String table, String column, long row) {
-    if (!(value instanceof String text)) {
-      return;
-    }
-    for (int i = 0; i < text.length(); ) {
-      int c = text.codePointAt(i);
-      if (!isXmlChar(c)) {
-        throw new InitiumDbException(
-            "Table '"
-                + table
-                + "', column '"
-                + column
-                + "', row "
-                + row
-                + " holds character "
-                + String.format(java.util.Locale.ROOT, "U+%04X", c)
-                + ", which a Flat XML dataset cannot store; remove or replace it in the query"
-                + " (for example with REPLACE).");
-      }
-      i += Character.charCount(c);
-    }
-  }
-
-  /** The {@code Char} production of XML 1.0; a lone surrogate reaches here as itself. */
-  private static boolean isXmlChar(int c) {
-    return c == 0x9
-        || c == 0xA
-        || c == 0xD
-        || (c >= 0x20 && c <= 0xD7FF)
-        || (c >= 0xE000 && c <= 0xFFFD)
-        || (c >= 0x10000 && c <= 0x10FFFF);
   }
 
   /** A SQL failure that names what was running and the statement itself (trusted project SQL). */

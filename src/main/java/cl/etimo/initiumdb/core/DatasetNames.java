@@ -1,7 +1,6 @@
 package cl.etimo.initiumdb.core;
 
 import java.util.Collection;
-import java.util.Locale;
 import java.util.Set;
 import org.dbunit.dataset.Column;
 import org.dbunit.dataset.DataSetException;
@@ -10,7 +9,7 @@ import org.dbunit.dataset.ITableMetaData;
 
 /**
  * Table and column names as they are stored in a Flat XML dataset, where they become element and
- * attribute names (DEC-025).
+ * attribute names (DEC-025), escaped with {@link XmlEscapes}.
  *
  * <p>A name that is a valid XML name is stored as written. Any other name is stored encoded: each
  * character that cannot appear in an XML name at its position is written as {@code _xHHHH_} (its
@@ -43,11 +42,6 @@ final class DatasetNames {
       return NONE;
     }
     return new DatasetNames(Set.of(attribute.strip().split("\\s+")));
-  }
-
-  /** The {@value #ATTRIBUTE} value for the given entries ({@link #record}); empty if none. */
-  static String attribute(Collection<String> entries) {
-    return String.join(" ", entries);
   }
 
   /**
@@ -84,10 +78,11 @@ final class DatasetNames {
     Column[] columns = new Column[source.length];
     for (int i = 0; i < source.length; i++) {
       String stored = source[i].getColumnName();
-      String name = encoded.contains(storedTable + "/" + stored) ? unescape(stored) : stored;
+      String name =
+          encoded.contains(storedTable + "/" + stored) ? XmlEscapes.unescape(stored) : stored;
       columns[i] = renamed(source[i], name);
     }
-    String table = encoded.contains(storedTable) ? unescape(storedTable) : storedTable;
+    String table = encoded.contains(storedTable) ? XmlEscapes.unescape(storedTable) : storedTable;
     return new DefaultTableMetaData(table, columns);
   }
 
@@ -105,51 +100,12 @@ final class DatasetNames {
 
   /** A name that is not an XML name, or that holds text an escape would be read from. */
   private static boolean needsEncoding(String name) {
-    for (int i = 0; i < name.length(); ) {
-      int c = name.codePointAt(i);
-      if (!isNameChar(c, i == 0) || escapeDigits(name, i) > 0) {
-        return true;
-      }
-      i += Character.charCount(c);
-    }
-    return name.isEmpty();
+    return name.isEmpty() || XmlEscapes.needsEscaping(name, DatasetNames::isNameChar);
   }
 
   /** The stored form of a name. */
   private static String store(String name) {
-    if (!needsEncoding(name)) {
-      return name;
-    }
-    StringBuilder out = new StringBuilder(name.length() + 8);
-    for (int i = 0; i < name.length(); ) {
-      int c = name.codePointAt(i);
-      boolean literalEscape = c == '_' && name.startsWith("_x", i);
-      if (literalEscape || !isNameChar(c, i == 0)) {
-        String format = c > 0xFFFF ? "_x%08X_" : "_x%04X_";
-        out.append(String.format(Locale.ROOT, format, c));
-      } else {
-        out.appendCodePoint(c);
-      }
-      i += Character.charCount(c);
-    }
-    return out.toString();
-  }
-
-  /** Replaces each escape with its character; other text is kept as written. */
-  private static String unescape(String stored) {
-    StringBuilder out = new StringBuilder(stored.length());
-    int i = 0;
-    while (i < stored.length()) {
-      int digits = escapeDigits(stored, i);
-      if (digits > 0) {
-        out.appendCodePoint(Integer.parseInt(stored, i + 2, i + 2 + digits, 16));
-        i += digits + 3;
-      } else {
-        out.append(stored.charAt(i));
-        i++;
-      }
-    }
-    return out.toString();
+    return needsEncoding(name) ? XmlEscapes.escape(name, DatasetNames::isNameChar) : name;
   }
 
   /**
@@ -162,33 +118,5 @@ final class DatasetNames {
     }
     boolean start = Character.isLetter(c) || c == '_';
     return first ? start : start || Character.isDigit(c) || c == '-' || c == '.';
-  }
-
-  /** The number of hex digits (4 or 8) of an escape starting at {@code i}, or 0 if none. */
-  private static int escapeDigits(String name, int i) {
-    if (!name.startsWith("_x", i)) {
-      return 0;
-    }
-    for (int digits : new int[] {4, 8}) {
-      int end = i + 2 + digits;
-      if (end < name.length() && name.charAt(end) == '_' && isUpperHex(name, i + 2, end)) {
-        // Eight digits may exceed an int; beyond U+10FFFF the text is not an escape
-        long c = Long.parseLong(name, i + 2, end, 16);
-        if (c <= Character.MAX_CODE_POINT) {
-          return digits;
-        }
-      }
-    }
-    return 0;
-  }
-
-  private static boolean isUpperHex(String s, int from, int to) {
-    for (int i = from; i < to; i++) {
-      char c = s.charAt(i);
-      if (!(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'F')) {
-        return false;
-      }
-    }
-    return true;
   }
 }

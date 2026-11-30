@@ -16,7 +16,6 @@ import java.util.TimeZone;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -230,29 +229,16 @@ class OracleTypeRoundTripTest {
 
   // ---- control characters ----
 
-  @Test
-  void textWithAControlCharacterFailsTheCaptureAndKeepsThePreviousDataset() throws Exception {
-    // Spec: README.md > "Captured dataset" (XML 1.0 cannot hold most control characters)
-    // Given: a previous dataset, and a row whose text holds U+0001
-    createTable("VARCHAR2(50)");
-    execute(
-        "INSERT INTO IDB_TYPES.TYPED VALUES (1, 'ok')",
-        "INSERT INTO IDB_TYPES.TYPED VALUES (2, 'secret' || CHR(1) || 'value')");
-    EngineScenario scenario =
-        scenario(
-            QUERIES.replace(
-                "name: TYPED\n", "name: TYPED\n    sql: SELECT * FROM TYPED ORDER BY ID\n"));
-    Files.writeString(scenario.dataset(), "<dataset/>");
-
-    // When
-    EngineScenario.Result captured = scenario.capture();
-
-    // Then: the cell is named, the value is not shown, and the dataset is untouched
-    assertThat(captured.exitCode()).isEqualTo(1);
-    assertThat(captured.err())
-        .contains("Table 'TYPED', column 'V', row 2 holds character U+0001")
-        .doesNotContain("secret");
-    assertThat(scenario.readDataset()).isEqualTo("<dataset/>");
+  @ParameterizedTest
+  @ValueSource(strings = {"optimized", "dbunit"})
+  void textWithControlCharactersIsStoredEscapedAndKeptExactly(String refresh) throws Exception {
+    // Spec: README.md > "Captured dataset" (text XML 1.0 cannot hold is stored escaped)
+    // Given: U+0001 and ESC, next to text that looks like an escape
+    assertRoundTrip(
+        "VARCHAR2(50)",
+        "'secret' || CHR(1) || 'value' || CHR(27) || '_x0041_'",
+        "DUMP(%s, 16)",
+        refresh);
   }
 
   // ---- binary and large values ----

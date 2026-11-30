@@ -183,7 +183,8 @@ public final class PrepareService {
     IDataSetProducer producer =
         new DecodingProducer(
             new FlatXmlProducer(new InputSource(file.toUri().toString()), structure.columns()),
-            structure.names());
+            structure.names(),
+            structure.values());
     return new ProgressProducer(producer, out);
   }
 

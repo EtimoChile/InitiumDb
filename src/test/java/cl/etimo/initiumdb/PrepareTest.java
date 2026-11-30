@@ -144,6 +144,38 @@ class PrepareTest {
   }
 
   @Test
+  void aDatasetUnescapesTextOnlyInTheColumnsItLists() {
+    // Spec: README.md > Captured dataset (only values of listed columns are unescaped)
+    // Given: a hand-written dataset listing NAME (under an encoded table name) but not STATUS
+    fx.sql("CREATE TABLE \"My T\" (ID INT PRIMARY KEY, NAME VARCHAR(10), STATUS VARCHAR(20))");
+    fx.write(
+        "CRM.dataset.xml",
+        "<dataset idb-encoded=\"My_x0020_T\" idb-encoded-values=\"My_x0020_T/NAME\">"
+            + "<My_x0020_T ID=\"1\" NAME=\"a_x0007_b\" STATUS=\"c_x0007_d\"/>"
+            + "<My_x0020_T ID=\"2\" STATUS=\"no name\"/></dataset>");
+    // When
+    CliRun run = fx.prepare();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(fx.value("SELECT NAME FROM \"My T\" WHERE ID = 1")).isEqualTo("a\u0007b");
+    assertThat(fx.value("SELECT STATUS FROM \"My T\" WHERE ID = 1")).isEqualTo("c_x0007_d");
+    assertThat(fx.value("SELECT NAME FROM \"My T\" WHERE ID = 2")).isNull();
+  }
+
+  @Test
+  void aDatasetWithoutTheEscapedColumnsListReadsTextAsWritten() {
+    // Spec: README.md > Captured dataset (datasets without the list are read as written)
+    // Given: a dataset written before escaping existed, holding text that looks like an escape
+    fx.write(
+        "CRM.dataset.xml", "<dataset><CUSTOMER CUSTOMER_ID=\"1\" NAME=\"a_x0007_b\"/></dataset>");
+    // When
+    CliRun run = fx.prepare();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(fx.value("SELECT NAME FROM CUSTOMER WHERE CUSTOMER_ID = 1")).isEqualTo("a_x0007_b");
+  }
+
+  @Test
   void aMalformedDatasetFailsBeforeThePreHookRuns() {
     // Spec: README.md > idb-prepare (the dataset is validated before any SQL runs)
     // Given: a truncated dataset and a pre hook with a visible effect
