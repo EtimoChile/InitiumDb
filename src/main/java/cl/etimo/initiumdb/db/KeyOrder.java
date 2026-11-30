@@ -44,10 +44,22 @@ public record KeyOrder(String expression, Comparator<Object> comparator) {
   public static final Comparator<Object> BLANK_PADDED =
       (a, b) -> compareCodePoints(a.toString(), b.toString(), true);
 
-  /** Text without its trailing spaces (PostgreSQL {@code char(n)} ignores them). */
+  /**
+   * Text without its trailing spaces (PostgreSQL {@code char(n)} ignores them); only U+0020, since
+   * a trailing tab or line break is significant.
+   */
   public static final Comparator<Object> TRAILING_SPACES_IGNORED =
       (a, b) ->
-          compareCodePoints(a.toString().stripTrailing(), b.toString().stripTrailing(), false);
+          compareCodePoints(
+              withoutTrailingSpaces(a.toString()), withoutTrailingSpaces(b.toString()), false);
+
+  private static String withoutTrailingSpaces(String text) {
+    int end = text.length();
+    while (end > 0 && text.charAt(end - 1) == ' ') {
+      end--;
+    }
+    return text.substring(0, end);
+  }
 
   /** Dates, times, booleans: their natural order, compared as the same class. */
   @SuppressWarnings({"unchecked", "rawtypes"})

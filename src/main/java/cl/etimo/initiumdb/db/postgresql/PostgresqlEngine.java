@@ -117,14 +117,28 @@ public final class PostgresqlEngine implements DatabaseEngine {
     return uuid.toString().toLowerCase(Locale.ROOT);
   }
 
+  /**
+   * The physical table and the {@code ctid}: the partitions of a partitioned table and the children
+   * of an inherited one are read through it, and each numbers its rows on its own.
+   */
   @Override
   public String locator() {
-    return "ctid::text";
+    return "tableoid::text || '/' || ctid::text";
+  }
+
+  /** The {@code ctid} first, so that the database fetches the row by it (a TID scan). */
+  @Override
+  public String locatorMatches() {
+    return "ctid = CAST(? AS tid) AND tableoid = CAST(? AS oid)";
   }
 
   @Override
-  public String locatorMatches() {
-    return "ctid = CAST(? AS tid)";
+  public int bindLocator(PreparedStatement statement, int index, String locator)
+      throws SQLException {
+    int slash = locator.indexOf('/');
+    statement.setString(index, locator.substring(slash + 1));
+    statement.setString(index + 1, locator.substring(0, slash));
+    return index + 2;
   }
 
   @Override

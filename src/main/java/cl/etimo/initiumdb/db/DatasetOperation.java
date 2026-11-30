@@ -9,6 +9,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -144,6 +145,10 @@ public final class DatasetOperation extends AbstractOperation {
         merge(connection, database, scope, null, deferred);
       }
     }
+    // in the declared table order, so a table absent from the dataset, merged last, still has its
+    // rows deleted after those of the tables declared after it
+    List<String> declared = new ArrayList<>(keyed.keySet());
+    deferred.sort(Comparator.comparingInt(deletion -> declared.indexOf(deletion.table())));
     for (int i = deferred.size() - 1; i >= 0; i--) {
       delete(connection.getConnection(), deferred.get(i));
     }
@@ -612,7 +617,7 @@ public final class DatasetOperation extends AbstractOperation {
       for (int i : shape.set()) {
         bind(updates, index++, shape.columns()[i], row[i]);
       }
-      updates.setString(index, locator);
+      engine.bindLocator(updates, index, locator);
       updates.addBatch();
       pendingUpdates++;
       added();
@@ -629,7 +634,7 @@ public final class DatasetOperation extends AbstractOperation {
       for (int i : shape.lobs()) {
         bind(lobUpdates, index++, columns[i], row[i]);
       }
-      lobUpdates.setString(index++, locator);
+      index = engine.bindLocator(lobUpdates, index, locator);
       for (int i : shape.lobs()) {
         for (int n = 0; n < guardBinds; n++) {
           bind(lobUpdates, index++, columns[i], row[i]);
@@ -653,7 +658,7 @@ public final class DatasetOperation extends AbstractOperation {
       if (deletes == null) {
         deletes = connection.prepareStatement(deleteSql(table));
       }
-      deletes.setString(1, locator);
+      engine.bindLocator(deletes, 1, locator);
       deletes.addBatch();
       pendingDeletes++;
       added();
@@ -762,7 +767,7 @@ public final class DatasetOperation extends AbstractOperation {
           .locators()
           .forEach(
               locator -> {
-                statement.setString(1, locator);
+                engine.bindLocator(statement, 1, locator);
                 statement.addBatch();
                 if (++pending[0] == BatchedUpsertOperation.BATCH_SIZE) {
                   deleted[0] += changed(statement);

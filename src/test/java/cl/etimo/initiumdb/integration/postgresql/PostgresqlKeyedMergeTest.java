@@ -49,6 +49,13 @@ class PostgresqlKeyedMergeTest {
         "CREATE TABLE km.item (id INT PRIMARY KEY, owner_id INT REFERENCES km.owner (id)"
             + " ON DELETE CASCADE)",
         "CREATE TABLE km.cword (w VARCHAR(20) COLLATE \"C\", note INT)",
+        // a parent and a table that inherits it number their rows each on its own
+        "CREATE TABLE km.part (k INT, v VARCHAR(20))",
+        "CREATE TABLE km.part_child () INHERITS (km.part)",
+        // a chain of three tables, none deleting in cascade
+        "CREATE TABLE km.root (id INT PRIMARY KEY)",
+        "CREATE TABLE km.mid (id INT PRIMARY KEY, root_id INT REFERENCES km.root (id))",
+        "CREATE TABLE km.leaf (id INT PRIMARY KEY, mid_id INT REFERENCES km.mid (id))",
         "CREATE TABLE km.ticket (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
             + " title VARCHAR(20))",
         // one table per kind of key, none with a primary key
@@ -76,6 +83,10 @@ class PostgresqlKeyedMergeTest {
         "DELETE FROM km.ticket",
         "DELETE FROM km.word",
         "DELETE FROM km.cword",
+        "DELETE FROM km.part",
+        "DELETE FROM km.leaf",
+        "DELETE FROM km.mid",
+        "DELETE FROM km.root",
         "DELETE FROM km.code",
         "DELETE FROM km.amount",
         "DELETE FROM km.ident",
@@ -399,5 +410,76 @@ class PostgresqlKeyedMergeTest {
     assertThat(prepared.exitCode()).isEqualTo(1);
     assertThat(prepared.err()).contains("'v'").contains("cannot be a key");
     assertThat(scalar("SELECT count(*) FROM km.reading")).isEqualTo("0");
+  }
+
+  @Test
+  void eachRowOfAnInheritedTableIsWrittenInTheTableThatHoldsIt() throws Exception {
+    // Spec: DEC-027 (rows are updated and deleted by locator)
+    // Given: the rows of the parent share their ctids with those of the inheriting table
+    execute(
+        "INSERT INTO km.part VALUES (1, 'old'), (2, 'gone')",
+        "INSERT INTO km.part_child VALUES (100, 'kept'), (101, 'kept')");
+    EngineScenario scenario =
+        scenario(
+            "  - name: part\n    key: k\n    delete: true\n",
+            "<part k=\"1\" v=\"new\"/>\n<part k=\"100\" v=\"kept\"/>\n<part k=\"101\" v=\"kept\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("part: merged by key k: 2 unchanged, 1 updated, 0 inserted, 1 deleted");
+    assertThat(scalar("SELECT string_agg(k || '=' || v, ',' ORDER BY k) FROM km.part"))
+        .isEqualTo("1=new,100=kept,101=kept");
+  }
+
+  @Test
+  void aCharacterKeyIgnoresOnlyTrailingSpaces() throws Exception {
+    // Spec: DEC-027 (PostgreSQL char(n) compares without its trailing space padding)
+    // Given: a key that differs from the stored one by a trailing tab
+    execute("INSERT INTO km.code VALUES ('a', 1)");
+    EngineScenario scenario =
+        scenario(
+            "  - name: code\n    key: c\n    delete: true\n", "<code c=\"a&#9;\" note=\"1\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: the tab is significant, so the stored row is not the dataset's
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("code: merged by key c: 0 unchanged, 0 updated, 1 inserted, 1 deleted");
+    assertThat(scalar("SELECT string_agg(replace(c, chr(9), '<tab>'), ',') FROM km.code"))
+        .isEqualTo("a<tab>");
+  }
+
+  @Test
+  void deferredDeletesFollowTheDeclaredOrderWhenATableIsAbsentFromTheDataset() throws Exception {
+    // Spec: DEC-027 (deferred deletes run in reverse table order)
+    // Given: the root is declared first but, absent from the dataset, merged last; the middle
+    // table has an extra row that references the root
+    execute(
+        "INSERT INTO km.root VALUES (1)",
+        "INSERT INTO km.mid VALUES (10, 1), (11, NULL)",
+        "INSERT INTO km.leaf VALUES (100, 10), (101, 11)");
+    EngineScenario scenario =
+        scenario(
+            "  - name: root\n    delete: true\n  - name: mid\n    delete: true\n"
+                + "  - name: leaf\n    delete: true\n",
+            "<mid id=\"11\"/>\n<leaf id=\"101\" mid_id=\"11\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: the middle row goes before the root row it references
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out().indexOf("mid: 1 deleted"))
+        .isNotNegative()
+        .isLessThan(prepared.out().indexOf("root: 1 deleted"));
+    assertThat(scalar("SELECT count(*) FROM km.root")).isEqualTo("0");
+    assertThat(scalar("SELECT string_agg(id::text, ',') FROM km.mid")).isEqualTo("11");
+    assertThat(scalar("SELECT string_agg(id::text, ',') FROM km.leaf")).isEqualTo("101");
   }
 }

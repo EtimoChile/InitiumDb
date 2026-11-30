@@ -69,8 +69,21 @@ public interface DatabaseEngine {
   /** Select-list expression that reads a row's locator as text (Oracle {@code ROWID}). */
   String locator();
 
-  /** Condition that matches the row whose locator, as {@link #locator} read it, is bound. */
+  /**
+   * Condition that matches the row whose locator, as {@link #locator} read it, is bound by {@link
+   * #bindLocator}.
+   */
   String locatorMatches();
+
+  /**
+   * Binds a locator to the placeholders of {@link #locatorMatches} starting at {@code index} and
+   * returns the index after them. By default the condition has one placeholder for the whole text.
+   */
+  default int bindLocator(PreparedStatement statement, int index, String locator)
+      throws SQLException {
+    statement.setString(index, locator);
+    return index + 1;
+  }
 
   /**
    * Condition true when LOB column {@code column} differs from a bound value, NULL included. Its
