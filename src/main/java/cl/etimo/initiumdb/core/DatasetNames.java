@@ -172,7 +172,9 @@ final class DatasetNames {
     for (int digits : new int[] {4, 8}) {
       int end = i + 2 + digits;
       if (end < name.length() && name.charAt(end) == '_' && isUpperHex(name, i + 2, end)) {
-        if (Character.isValidCodePoint(Integer.parseInt(name, i + 2, end, 16))) {
+        // Eight digits may exceed an int; beyond U+10FFFF the text is not an escape
+        long c = Long.parseLong(name, i + 2, end, 16);
+        if (c <= Character.MAX_CODE_POINT) {
           return digits;
         }
       }

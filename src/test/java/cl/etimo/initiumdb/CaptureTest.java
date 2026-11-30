@@ -177,6 +177,24 @@ class CaptureTest {
   }
 
   @Test
+  void aNameWithEscapeLikeTextBeyondUnicodeIsAValidNameStoredAsWritten() {
+    // Spec: README.md > "SQL identifiers and quoting" (valid XML names are stored as written)
+    // Given: eight hex digits that are not a Unicode code point
+    fx.write(
+        "CRM.queries.yml",
+        "tables:\n  - name: CUSTOMER\n"
+            + "    sql: SELECT CUSTOMER_ID, NAME AS \"a_xFFFFFFFF_b\" FROM CUSTOMER"
+            + " WHERE CUSTOMER_ID = 1001\n");
+    // When
+    CliRun run = fx.capture();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(fx.read("CRM.dataset.xml"))
+        .contains("a_xFFFFFFFF_b=\"Demo One\"")
+        .doesNotContain("idb-encoded");
+  }
+
+  @Test
   void aDatasetWhoseNamesAreAllXmlNamesListsNoEncodedNames() {
     // Spec: README.md > "SQL identifiers and quoting" (only encoded names are listed)
     // When
