@@ -154,6 +154,18 @@ public record KeyOrder(String expression, Comparator<Object> comparator) {
       }
     }
     for (Column key : keys) {
+      // the merge never writes a computed column (DEC-019), so it cannot match rows by one
+      if (merged && DbUnitRefreshOperation.isComputed(key)) {
+        throw new InitiumDbException(
+            "Key column '"
+                + key.getColumnName()
+                + "' of table '"
+                + name
+                + "' is a computed column, which cannot be a key; choose the columns it is computed"
+                + " from, or others, as 'key' in "
+                + file
+                + ".");
+      }
       // only the merge needs the key in order; any type can be a primary key
       if (merged && engine.keyOrder(key) == null) {
         throw new InitiumDbException(

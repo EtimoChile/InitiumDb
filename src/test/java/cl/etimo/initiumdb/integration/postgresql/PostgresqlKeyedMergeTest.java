@@ -55,6 +55,7 @@ class PostgresqlKeyedMergeTest {
         // a chain of three tables, none deleting in cascade
         "CREATE TABLE km.root (id INT PRIMARY KEY)",
         "CREATE TABLE km.hub (id INT PRIMARY KEY)",
+        "CREATE TABLE km.twice (a INT, b INT GENERATED ALWAYS AS (a * 2) STORED)",
         "CREATE TABLE km.\"hub line\" (id INT PRIMARY KEY, hub_id INT REFERENCES km.hub (id))",
         "CREATE TABLE km.node (id INT PRIMARY KEY, parent_id INT REFERENCES km.node (id))",
         "CREATE TABLE km.mid (id INT PRIMARY KEY, root_id INT REFERENCES km.root (id))",
@@ -93,6 +94,7 @@ class PostgresqlKeyedMergeTest {
         "DELETE FROM km.node",
         "DELETE FROM km.\"hub line\"",
         "DELETE FROM km.hub",
+        "DELETE FROM km.twice",
         "DELETE FROM km.code",
         "DELETE FROM km.amount",
         "DELETE FROM km.ident",
@@ -528,5 +530,25 @@ class PostgresqlKeyedMergeTest {
     assertThat(prepared.out()).contains("hub: 1 deleted");
     assertThat(scalar("SELECT string_agg(id::text, ',') FROM km.hub")).isEqualTo("1");
     assertThat(scalar("SELECT hub_id::text FROM km.\"hub line\"")).isEqualTo("1");
+  }
+
+  @Test
+  void aComputedKeyColumnIsRejectedByCaptureAndPrepare() throws Exception {
+    // Spec: DEC-027 (a computed column, never written, cannot be a key)
+    // Given: a key declared on a stored generated column
+    execute("INSERT INTO km.twice (a) VALUES (1)");
+    EngineScenario scenario =
+        scenario("  - name: twice\n    key: b\n    delete: true\n", "<twice a=\"1\" b=\"2\"/>\n");
+
+    // When
+    EngineScenario.Result captured = scenario.capture();
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: both name the column, and nothing is written
+    assertThat(captured.exitCode()).isEqualTo(1);
+    assertThat(captured.err()).contains("'b'").contains("computed column");
+    assertThat(prepared.exitCode()).isEqualTo(1);
+    assertThat(prepared.err()).contains("'b'").contains("computed column");
+    assertThat(scalar("SELECT string_agg(a || '=' || b, ',') FROM km.twice")).isEqualTo("1=2");
   }
 }
