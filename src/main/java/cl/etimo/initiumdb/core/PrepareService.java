@@ -141,7 +141,11 @@ public final class PrepareService {
     DatasetColumns.Structure structure = DatasetColumns.scan(step.dataset());
     ProgressProducer progress = progressProducer(step.dataset(), structure, out);
     IDataSet dataSet = new StreamingDataSet(progress);
-    Set<String> caseTables = new HashSet<>(List.of(structure.columns().getTableNames()));
+    // as the database names them: their references decide when extra rows go (DEC-027)
+    Set<String> caseTables = new HashSet<>();
+    for (String stored : structure.columns().getTableNames()) {
+      caseTables.add(structure.names().table(stored));
+    }
     // the target of a table merged by key is read on a connection of its own, while the merge
     // writes and commits on this one (DEC-027)
     DatasetOperation.ReaderSource reader =

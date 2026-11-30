@@ -54,6 +54,8 @@ class PostgresqlKeyedMergeTest {
         "CREATE TABLE km.part_child () INHERITS (km.part)",
         // a chain of three tables, none deleting in cascade
         "CREATE TABLE km.root (id INT PRIMARY KEY)",
+        "CREATE TABLE km.hub (id INT PRIMARY KEY)",
+        "CREATE TABLE km.\"hub line\" (id INT PRIMARY KEY, hub_id INT REFERENCES km.hub (id))",
         "CREATE TABLE km.node (id INT PRIMARY KEY, parent_id INT REFERENCES km.node (id))",
         "CREATE TABLE km.mid (id INT PRIMARY KEY, root_id INT REFERENCES km.root (id))",
         "CREATE TABLE km.leaf (id INT PRIMARY KEY, mid_id INT REFERENCES km.mid (id))",
@@ -62,7 +64,7 @@ class PostgresqlKeyedMergeTest {
         // one table per kind of key, none with a primary key
         "CREATE TABLE km.word (w VARCHAR(20), note INT)",
         "CREATE TABLE km.code (c CHAR(5), note INT)",
-        "CREATE TABLE km.amount (n NUMERIC(12, 3), note INT)",
+        "CREATE TABLE km.amount (n NUMERIC, note INT)",
         "CREATE TABLE km.ident (u UUID, note INT)",
         "CREATE TABLE km.stamp (t TIMESTAMP, d DATE, note INT)",
         "CREATE TABLE km.reading (v DOUBLE PRECISION, at TIMESTAMPTZ)");
@@ -89,6 +91,8 @@ class PostgresqlKeyedMergeTest {
         "DELETE FROM km.mid",
         "DELETE FROM km.root",
         "DELETE FROM km.node",
+        "DELETE FROM km.\"hub line\"",
+        "DELETE FROM km.hub",
         "DELETE FROM km.code",
         "DELETE FROM km.amount",
         "DELETE FROM km.ident",
@@ -335,7 +339,8 @@ class PostgresqlKeyedMergeTest {
         "INSERT INTO km.code VALUES ('a', 1), ('a  ', 2), ('b', 3), ('A', 4), (NULL, 5), ('', 6),"
             + " (' a', 7)",
         "INSERT INTO km.amount VALUES (-10, 1), (-1.5, 2), (-1.50, 3), (0, 4), (0.001, 5),"
-            + " (2, 6), (10, 7), (10.000, 8), (NULL, 9), (-0.001, 10), (999999999.999, 11)",
+            + " (2, 6), (10, 7), (10.000, 8), (NULL, 9), (-0.001, 10), (999999999.999, 11),"
+            + " ('NaN', 12), ('Infinity', 13), ('-Infinity', 14)",
         "INSERT INTO km.ident VALUES ('A0000000-0000-0000-0000-000000000000', 1),"
             + " ('0fffffff-ffff-ffff-ffff-ffffffffffff', 2), ('b0000000-0000-0000-0000-000000000000',"
             + " 3), (NULL, 4)",
@@ -361,7 +366,7 @@ class PostgresqlKeyedMergeTest {
     assertThat(prepared.out())
         .contains("word: merged by key w: 18 unchanged, 0 updated, 0 inserted, 0 deleted")
         .contains("code: merged by key c: 7 unchanged, 0 updated, 0 inserted, 0 deleted")
-        .contains("amount: merged by key n: 11 unchanged, 0 updated, 0 inserted, 0 deleted")
+        .contains("amount: merged by key n: 14 unchanged, 0 updated, 0 inserted, 0 deleted")
         .contains("ident: merged by key u: 4 unchanged, 0 updated, 0 inserted, 0 deleted")
         .contains("stamp: merged by key t, d: 4 unchanged, 0 updated, 0 inserted, 0 deleted");
   }
@@ -500,5 +505,28 @@ class PostgresqlKeyedMergeTest {
     assertThat(prepared.exitCode()).as(prepared.err()).isZero();
     assertThat(prepared.out()).contains("node: 5 deleted");
     assertThat(scalar("SELECT string_agg(id::text, ',') FROM km.node")).isEqualTo("10");
+  }
+
+  @Test
+  void aChildWhoseNameTheDatasetStoresEncodedDefersTheDeletesOfItsParent() throws Exception {
+    // Spec: DEC-027 (a table of the case referencing the table defers its deletes)
+    // Given: the child "hub line", applied by refresh and stored encoded, moves its reference
+    // from the parent's extra row to a row the dataset keeps
+    execute("INSERT INTO km.hub VALUES (1), (2)", "INSERT INTO km.\"hub line\" VALUES (10, 2)");
+    EngineScenario scenario = scenario("  - name: hub\n    delete: true\n", null);
+    Files.writeString(
+        scenario.dataset(),
+        "<dataset idb-encoded=\"hub_x0020_line\">\n<hub id=\"1\"/>\n"
+            + "<hub_x0020_line id=\"10\" hub_id=\"1\"/>\n</dataset>\n",
+        StandardCharsets.UTF_8);
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: the parent row goes once the child no longer references it
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out()).contains("hub: 1 deleted");
+    assertThat(scalar("SELECT string_agg(id::text, ',') FROM km.hub")).isEqualTo("1");
+    assertThat(scalar("SELECT hub_id::text FROM km.\"hub line\"")).isEqualTo("1");
   }
 }

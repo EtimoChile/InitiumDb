@@ -68,6 +68,11 @@ final class DatasetNames {
     return new DefaultTableMetaData(storedTable, columns);
   }
 
+  /** The name the database knows for a table whose dataset element is {@code stored}. */
+  String table(String stored) {
+    return encoded.contains(stored) ? XmlEscapes.unescape(stored) : stored;
+  }
+
   /** The metadata with the listed names decoded to the names the database knows. */
   ITableMetaData decode(ITableMetaData meta) throws DataSetException {
     if (encoded.isEmpty()) {
@@ -82,8 +87,7 @@ final class DatasetNames {
           encoded.contains(storedTable + "/" + stored) ? XmlEscapes.unescape(stored) : stored;
       columns[i] = renamed(source[i], name);
     }
-    String table = encoded.contains(storedTable) ? XmlEscapes.unescape(storedTable) : storedTable;
-    return new DefaultTableMetaData(table, columns);
+    return new DefaultTableMetaData(table(storedTable), columns);
   }
 
   private static Column renamed(Column c, String name) {

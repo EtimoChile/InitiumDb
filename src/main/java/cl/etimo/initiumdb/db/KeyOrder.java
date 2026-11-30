@@ -26,9 +26,30 @@ import org.dbunit.dataset.ITableMetaData;
  */
 public record KeyOrder(String expression, Comparator<Object> comparator) {
 
-  /** Numbers by value: {@code 1} and {@code 1.00} are equal. */
+  /**
+   * Numbers by value: {@code 1} and {@code 1.00} are equal. PostgreSQL {@code numeric} also holds
+   * {@code -Infinity}, {@code Infinity} and {@code NaN}, which it sorts before, after and after
+   * every number (infinity included), as read here.
+   */
   public static final Comparator<Object> NUMERIC =
-      Comparator.comparing(value -> new BigDecimal(value.toString()));
+      (a, b) -> {
+        String x = a.toString();
+        String y = b.toString();
+        int rank = Integer.compare(numericRank(x), numericRank(y));
+        if (rank != 0 || numericRank(x) != 0) {
+          return rank;
+        }
+        return new BigDecimal(x).compareTo(new BigDecimal(y));
+      };
+
+  private static int numericRank(String value) {
+    return switch (value) {
+      case "-Infinity" -> -1;
+      case "Infinity" -> 1;
+      case "NaN" -> 2;
+      default -> 0;
+    };
+  }
 
   /** Unsigned bytes, a shorter prefix first ({@code RAW}, {@code bytea}). */
   public static final Comparator<Object> BYTES =
