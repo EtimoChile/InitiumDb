@@ -179,9 +179,11 @@ public final class PrepareService {
    */
   private static ProgressProducer progressProducer(Path file, PrintStream out)
       throws DataSetException {
-    IDataSet structure = DatasetColumns.scan(file);
+    DatasetColumns.Structure structure = DatasetColumns.scan(file);
     IDataSetProducer producer =
-        new FlatXmlProducer(new InputSource(file.toUri().toString()), structure);
+        new DecodingProducer(
+            new FlatXmlProducer(new InputSource(file.toUri().toString()), structure.columns()),
+            structure.names());
     return new ProgressProducer(producer, out);
   }
 

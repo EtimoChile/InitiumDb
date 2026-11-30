@@ -148,21 +148,61 @@ class CaptureTest {
   }
 
   @Test
-  void captureRejectsNamesThatAreNotValidXmlNamesAndKeepsTheDataset() {
-    // Spec: README.md > "SQL identifiers and quoting" (names must be valid XML names)
-    // Given: a column with a space, and an existing good dataset
-    fx.write("CRM.dataset.xml", "<dataset><CUSTOMER CUSTOMER_ID=\"1\"/></dataset>");
-    fx.write(
-        "CRM.queries.yml",
-        "tables:\n  - name: CUSTOMER\n"
-            + "    sql: SELECT CUSTOMER_ID AS \"Full Name\" FROM CUSTOMER\n");
+  void namesThatAreNotValidXmlNamesAreStoredEncoded() {
+    // Spec: README.md > "SQL identifiers and quoting" (names that are not XML names are encoded)
+    // Given: a table and columns with a space, a leading digit and a colon; tax_x and Año are
+    // valid XML names
+    fx.sql(
+        "CREATE TABLE \"Order Line\" (\"Line Id\" INT PRIMARY KEY, \"1st\" VARCHAR(10),"
+            + " \"a:b\" VARCHAR(10), \"tax_x\" VARCHAR(10), \"Año\" INT)",
+        "INSERT INTO \"Order Line\" VALUES (1, 'one', 'ab', 'tax', 2026)");
+    fx.write("CRM.queries.yml", "tables:\n  - name: Order Line\n");
     // When
     CliRun run = fx.capture();
     // Then
-    assertThat(run.exitCode()).isEqualTo(1);
-    assertThat(run.err()).contains("Full Name").contains("CUSTOMER").contains("valid XML name");
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(run.out()).contains("Order Line: 1 row(s)");
     assertThat(fx.read("CRM.dataset.xml"))
-        .isEqualTo("<dataset><CUSTOMER CUSTOMER_ID=\"1\"/></dataset>");
+        .contains("<Order_x0020_Line ")
+        .contains("Line_x0020_Id=\"1\"")
+        .contains("_x0031_st=\"one\"")
+        .contains("a_x003A_b=\"ab\"")
+        .contains("tax_x=\"tax\"")
+        .contains("Año=\"2026\"")
+        .contains("<!ATTLIST Order_x0020_Line Line_x0020_Id CDATA #IMPLIED")
+        .contains(
+            "<dataset idb-encoded=\"Order_x0020_Line Order_x0020_Line/Line_x0020_Id"
+                + " Order_x0020_Line/_x0031_st Order_x0020_Line/a_x003A_b\">")
+        .doesNotContain("\"Order Line\"");
+  }
+
+  @Test
+  void aDatasetWhoseNamesAreAllXmlNamesListsNoEncodedNames() {
+    // Spec: README.md > "SQL identifiers and quoting" (only encoded names are listed)
+    // When
+    CliRun run = fx.capture();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(fx.read("CRM.dataset.xml")).contains("<dataset>").doesNotContain("idb-encoded");
+  }
+
+  @Test
+  void aNameThatLooksLikeAnEscapeIsStoredSoItReadsBackAsWritten() {
+    // Spec: README.md > "SQL identifiers and quoting" (a name holding an escape is encoded)
+    // Given: a column whose real name already contains the text of an escape
+    fx.write(
+        "CRM.queries.yml",
+        "tables:\n  - name: CUSTOMER\n"
+            + "    sql: SELECT CUSTOMER_ID, NAME AS \"a_x0020_b\" FROM CUSTOMER"
+            + " WHERE CUSTOMER_ID = 1001\n");
+    // When
+    CliRun run = fx.capture();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(fx.read("CRM.dataset.xml"))
+        .contains("a_x005F_x0020_b=\"Demo One\"")
+        .contains("idb-encoded=\"CUSTOMER/a_x005F_x0020_b\"")
+        .doesNotContain(" a_x0020_b=");
   }
 
   @Test
