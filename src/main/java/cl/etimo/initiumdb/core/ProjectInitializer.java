@@ -194,7 +194,7 @@ public final class ProjectInitializer {
     root.put("schema", "SCHEMA_NAME");
     ObjectNode table = root.putArray("tables").addObject();
     table.put("name", "TABLE_NAME");
-    table.put("sql", "SELECT * FROM TABLE_NAME ORDER BY ID");
+    table.put("where", "COLUMN_NAME = 'VALUE'");
     return root;
   }
 

@@ -19,8 +19,7 @@ class DatasetTypesTest {
   /** Clocks in America/Santiago jumped from 2024-09-08 00:00 to 01:00. */
   private static final String SANTIAGO = "America/Santiago";
 
-  private static final String QUERIES =
-      "tables:\n  - name: EVENT\n    sql: SELECT * FROM EVENT ORDER BY ID\n";
+  private static final String QUERIES = "tables:\n  - name: EVENT\n";
 
   @TempDir Path tmp;
   Fixture fx;
@@ -100,9 +99,7 @@ class DatasetTypesTest {
         "INSERT INTO CUSTOMER VALUES (1001, 'Ana 😀' || CHAR(27) || 'x', 'OK')",
         "INSERT INTO CUSTOMER VALUES (1002, CHAR(1) || 'a_b' || CHAR(65535), 'OK')",
         "INSERT INTO CUSTOMER VALUES (1003, 'plain', 'OK')");
-    fx.write(
-        "CRM.queries.yml",
-        "tables:\n  - name: CUSTOMER\n    sql: SELECT * FROM CUSTOMER ORDER BY CUSTOMER_ID\n");
+    fx.write("CRM.queries.yml", "tables:\n  - name: CUSTOMER\n");
     assertThat(fx.capture().exitCode()).isZero();
     fx.sql("DELETE FROM CUSTOMER");
     // When
@@ -158,7 +155,7 @@ class DatasetTypesTest {
     // Spec: README.md > Captured dataset (values of each type come back unchanged)
     // Given: emoji and musical symbols, plus text that looks like the references to their halves
     fx.sql("INSERT INTO CUSTOMER VALUES (1001, 'Ana 😀 𝄞 &#55357;&#56832;', 'OK')");
-    fx.write("CRM.queries.yml", "tables:\n  - name: CUSTOMER\n    sql: SELECT * FROM CUSTOMER\n");
+    fx.write("CRM.queries.yml", "tables:\n  - name: CUSTOMER\n");
     assertThat(fx.capture().exitCode()).isZero();
     fx.sql("DELETE FROM CUSTOMER");
     // When

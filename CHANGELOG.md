@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Breaking: `tables[].sql` is removed from `<ALIAS>.queries.yml` and replaced by an optional `where` condition; InitiumDb selects every column and orders the rows by key. A file that still has `sql` fails naming the table. To migrate, keep only the condition: `sql: SELECT * FROM CUSTOMER WHERE CUSTOMER_ID IN (1001, 1002)` becomes `where: CUSTOMER_ID IN (1001, 1002)`, and a table captured whole needs neither. Column lists, joins and `ORDER BY` have no replacement; a condition on another table is written as a subquery.
+- Tables without a primary key are supported: declare the columns that identify their rows as `key`. With `delete: true`, `idb-prepare` also deletes the rows of the table's `where` scope that the dataset does not hold. Tables with `key` or `delete` are merged by key: rows equal to the dataset are not written, LOBs only when they differ; the rows to delete go in the same pass, or after every table in reverse table order while another table of the case references the table without `ON DELETE CASCADE`. Neither the dataset nor the target is held in memory, so the rows of a merged table must be in the dataset in key order, as `idb-capture` writes them. The output says which tables were merged.
+
 ## 0.7.0 - 2026-11-28
 
 - SQL hooks gain variables: `-- idb:set <query>` reads one row, and later statements use its columns as bind variables (`:name`), typed SQL literals (`${name}`) or identifiers (`$${name}`), for example to restart an Oracle sequence after the dataset's keys are applied.

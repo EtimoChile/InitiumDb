@@ -43,8 +43,8 @@ final class Fixture {
     writeCase("version: 1\ndatabases:\n  - alias: CRM\n");
     write(
         "CRM.queries.yml",
-        "tables:\n  - name: CUSTOMER\n    sql: SELECT * FROM CUSTOMER WHERE CUSTOMER_ID IN (1001, 1002)"
-            + " ORDER BY CUSTOMER_ID\n  - name: ACCOUNT\n    sql: SELECT * FROM ACCOUNT ORDER BY ACCOUNT_ID\n");
+        "tables:\n  - name: CUSTOMER\n    where: CUSTOMER_ID IN (1001, 1002)\n"
+            + "  - name: ACCOUNT\n");
   }
 
   Connection db() throws SQLException {

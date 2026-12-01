@@ -30,9 +30,8 @@ class PostgresqlRoundTripTest {
       "schema: Crm Owner\n"
           + "tables:\n"
           + "  - name: Customer\n"
-          + "    sql: SELECT \"Id\", \"FullName\" FROM \"Customer\" ORDER BY \"Id\"\n"
-          + "  - name: account\n"
-          + "    sql: SELECT * FROM account ORDER BY account_id\n";
+          + "    where: \"\\\"Id\\\" > 0\"\n"
+          + "  - name: account\n";
 
   @TempDir Path root;
 

@@ -1,9 +1,11 @@
 # Order of tables is significant: parents before children.
+# Each table is captured whole (every column), limited by its optional
+# "where" and ordered by its primary key. Optional per table:
+#   key: [COL_A, COL_B]  # the columns that identify a row; required without a primary key
+#   delete: true         # idb-prepare deletes rows of the "where" scope the dataset lacks
 schema: crm_owner
 tables:
   - name: customer
-    sql: |
-      SELECT * FROM crm_owner.customer WHERE customer_id IN (1001, 1002) ORDER BY customer_id
+    where: customer_id IN (1001, 1002)
   - name: account
-    sql: |
-      SELECT * FROM crm_owner.account WHERE customer_id IN (1001, 1002) ORDER BY account_id
+    where: customer_id IN (1001, 1002)

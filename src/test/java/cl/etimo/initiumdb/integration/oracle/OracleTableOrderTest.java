@@ -61,10 +61,10 @@ class OracleTableOrderTest {
   private static final String QUERIES =
       "schema: TDM_OWNER\n"
           + "tables:\n"
-          + "  - name: REGION\n    sql: SELECT * FROM REGION ORDER BY ID\n"
-          + "  - name: CUSTOMER\n    sql: SELECT * FROM CUSTOMER ORDER BY ID\n"
-          + "  - name: NOTE\n    sql: SELECT * FROM NOTE ORDER BY ID\n"
-          + "  - name: ACCOUNT\n    sql: SELECT * FROM ACCOUNT ORDER BY ID\n";
+          + "  - name: REGION\n"
+          + "  - name: CUSTOMER\n"
+          + "  - name: NOTE\n"
+          + "  - name: ACCOUNT\n";
 
   @TempDir Path root;
 

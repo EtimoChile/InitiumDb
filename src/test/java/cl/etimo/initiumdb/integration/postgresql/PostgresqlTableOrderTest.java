@@ -43,10 +43,10 @@ class PostgresqlTableOrderTest {
   private static final String QUERIES =
       "schema: tdm\n"
           + "tables:\n"
-          + "  - name: region\n    sql: SELECT * FROM region ORDER BY id\n"
-          + "  - name: customer\n    sql: SELECT * FROM customer ORDER BY id\n"
-          + "  - name: note\n    sql: SELECT * FROM note ORDER BY id\n"
-          + "  - name: account\n    sql: SELECT * FROM account ORDER BY id\n";
+          + "  - name: region\n"
+          + "  - name: customer\n"
+          + "  - name: note\n"
+          + "  - name: account\n";
 
   @TempDir Path root;
 
