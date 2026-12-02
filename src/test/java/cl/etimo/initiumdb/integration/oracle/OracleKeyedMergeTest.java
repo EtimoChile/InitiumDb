@@ -58,7 +58,9 @@ class OracleKeyedMergeTest {
         "CREATE TABLE KM.STAMP (T TIMESTAMP, D DATE, NOTE NUMBER(5))",
         "CREATE TABLE KM.READING (V BINARY_DOUBLE)",
         "CREATE TABLE KM.NODE (ID NUMBER(10) PRIMARY KEY, PARENT_ID NUMBER(10) REFERENCES"
-            + " KM.NODE (ID))");
+            + " KM.NODE (ID))",
+        "CREATE TABLE KM.HINTED (ID NUMBER(10) PRIMARY KEY, GRP NUMBER(10), NOTE VARCHAR2(20))",
+        "CREATE INDEX KM.HINTED_GRP_IX ON KM.HINTED (GRP)");
   }
 
   @AfterAll
@@ -80,7 +82,8 @@ class OracleKeyedMergeTest {
         "DELETE FROM KM.CODE",
         "DELETE FROM KM.AMOUNT",
         "DELETE FROM KM.STAMP",
-        "DELETE FROM KM.NODE");
+        "DELETE FROM KM.NODE",
+        "DELETE FROM KM.HINTED");
   }
 
   /** The disposable instance's {@code system} account sets up and checks the data. */
@@ -377,6 +380,50 @@ class OracleKeyedMergeTest {
         .contains("CODE: merged by key C: 6 unchanged, 0 updated, 0 inserted, 0 deleted")
         .contains("AMOUNT: merged by key N: 11 unchanged, 0 updated, 0 inserted, 0 deleted")
         .contains("STAMP: merged by key T, D: 4 unchanged, 0 updated, 0 inserted, 0 deleted");
+  }
+
+  /** How many cached plans of statements that start with {@code prefix} use {@code object}. */
+  private static String plansUsing(String prefix, String object) throws SQLException {
+    return scalar(
+        "SELECT COUNT(*) FROM V$SQL S JOIN V$SQL_PLAN P ON P.SQL_ID = S.SQL_ID"
+            + " AND P.CHILD_NUMBER = S.CHILD_NUMBER WHERE SUBSTR(S.SQL_TEXT, 1, "
+            + prefix.length()
+            + ") = '"
+            + prefix
+            + "' AND P.OBJECT_NAME = '"
+            + object
+            + "'");
+  }
+
+  @Test
+  void theHintOfATableSteersTheCaptureQueryAndTheReadOfItsTarget() throws Exception {
+    // Spec: README.md > Capture queries (hint) and DEC-028
+    // Given: an index the optimizer would not choose for a two-row scope ordered by ID
+    execute(
+        "INSERT INTO KM.HINTED VALUES (1, 1, 'a')",
+        "INSERT INTO KM.HINTED VALUES (2, 1, 'b')",
+        "INSERT INTO KM.HINTED VALUES (3, 2, 'c')");
+    EngineScenario scenario =
+        scenario(
+            "  - name: HINTED\n    where: GRP = 1\n    delete: true\n"
+                + "    hint: INDEX(HINTED HINTED_GRP_IX)\n",
+            null);
+    EngineScenario.Result captured = scenario.capture();
+    execute("UPDATE KM.HINTED SET NOTE = 'changed' WHERE ID = 2");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: both queries carry the hint after SELECT, and the database followed it
+    assertThat(captured.exitCode()).as(captured.err()).isZero();
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("HINTED: merged by key ID: 1 unchanged, 1 updated, 0 inserted, 0 deleted");
+    assertThat(plansUsing("SELECT /*+ INDEX(HINTED HINTED_GRP_IX) */ * ", "HINTED_GRP_IX"))
+        .isNotEqualTo("0");
+    assertThat(plansUsing("SELECT /*+ INDEX(HINTED HINTED_GRP_IX) */ ROWIDTOCHAR", "HINTED_GRP_IX"))
+        .isNotEqualTo("0");
+    assertThat(scalar("SELECT NOTE FROM KM.HINTED WHERE ID = 2")).isEqualTo("b");
   }
 
   @Test

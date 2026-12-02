@@ -127,7 +127,8 @@ public final class CaptureService {
    * the table, and the previous dataset is kept. A table needs a key: its primary key or the
    * declared {@code key} (DEC-023). Every column is selected; the rows of the {@code where} scope
    * are ordered by key, with the order of the merge for a table applied by it, so that {@code
-   * idb-prepare} can read the dataset as a stream.
+   * idb-prepare} can read the dataset as a stream. A declared {@code hint} follows {@code SELECT}
+   * (DEC-028).
    */
   private static List<Map.Entry<TableQuery, String>> queries(
       Connection connection,
@@ -166,7 +167,7 @@ public final class CaptureService {
                 + String.join(
                     ", ", keys.stream().map(k -> SqlIdentifiers.quote(k.getColumnName())).toList());
       }
-      sql.add(Map.entry(table, "SELECT * " + tail));
+      sql.add(Map.entry(table, DatasetOperation.select(table.hint()) + "* " + tail));
     }
     return sql;
   }

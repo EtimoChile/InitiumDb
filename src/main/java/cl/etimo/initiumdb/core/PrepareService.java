@@ -136,7 +136,9 @@ public final class PrepareService {
     if (queries != null) {
       for (TableQuery table : queries.tables()) {
         if (table.keyed()) {
-          keyed.add(new KeyedTable(table.name(), table.where(), table.key(), table.delete()));
+          keyed.add(
+              new KeyedTable(
+                  table.name(), table.where(), table.key(), table.delete(), table.hint()));
         }
       }
     }

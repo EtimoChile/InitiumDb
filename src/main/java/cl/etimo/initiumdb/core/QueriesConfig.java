@@ -15,10 +15,12 @@ public record QueriesConfig(String schema, List<TableQuery> tables) {
 
   /**
    * One table: the rows of its {@code where} scope ({@code null} for the whole table), its declared
-   * {@code key} (empty for the primary key) and whether rows of the scope the dataset does not
-   * carry are deleted.
+   * {@code key} (empty for the primary key), whether rows of the scope the dataset does not carry
+   * are deleted, and the optimizer {@code hint} placed after {@code SELECT} in the queries that
+   * read the scope ({@code null} for none, DEC-028).
    */
-  public record TableQuery(String name, String where, List<String> key, boolean delete) {
+  public record TableQuery(
+      String name, String where, List<String> key, boolean delete, String hint) {
 
     /** Whether {@code idb-prepare} applies the table by the ordered merge (DEC-027). */
     public boolean keyed() {
@@ -54,7 +56,8 @@ public record QueriesConfig(String schema, List<TableQuery> tables) {
               name,
               YamlFiles.optionalText(table, "where", file),
               key(table, name, file),
-              delete(table, name, file)));
+              delete(table, name, file),
+              hint(table, name, file)));
     }
     requireKeyedTablesOnce(queries, file);
     return new QueriesConfig(schema, List.copyOf(queries));
@@ -97,6 +100,27 @@ public record QueriesConfig(String schema, List<TableQuery> tables) {
           "'delete' of table '" + name + "' in " + file + " must be true or false.");
     }
     return delete.asBoolean();
+  }
+
+  /**
+   * {@code hint}: the text of an optimizer hint, without {@code /*+} and its closing delimiter; it
+   * may not hold a comment delimiter, which would end the hint early or, on PostgreSQL, nest one.
+   */
+  private static String hint(JsonNode table, String name, Path file) {
+    String hint = YamlFiles.optionalText(table, "hint", file);
+    if (hint == null) {
+      return null;
+    }
+    if (hint.contains("*/") || hint.contains("/*")) {
+      throw new InitiumDbException(
+          "'hint' of table '"
+              + name
+              + "' in "
+              + file
+              + " must be the non-empty text of an optimizer hint, without '/*+' and '*/' (for"
+              + " example 'hint: INDEX(ORDERS ORDERS_CUSTOMER_IX)').");
+    }
+    return hint.strip();
   }
 
   /**

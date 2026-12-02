@@ -53,7 +53,8 @@ import org.dbunit.operation.AbstractOperation;
 public final class DatasetOperation extends AbstractOperation {
 
   /** A table applied by the merge, as declared in the queries file. */
-  public record KeyedTable(String name, String where, List<String> key, boolean delete) {}
+  public record KeyedTable(
+      String name, String where, List<String> key, boolean delete, String hint) {}
 
   /** Opens the connection that reads the target, with the schema already set. */
   @FunctionalInterface
@@ -402,7 +403,7 @@ public final class DatasetOperation extends AbstractOperation {
       Writes writes)
       throws SQLException, DataSetException {
     Column[] columns = shape.columns();
-    StringBuilder select = new StringBuilder("SELECT ").append(engine.locator());
+    StringBuilder select = new StringBuilder(select(scope.hint())).append(engine.locator());
     for (int i : shape.plain()) {
       select.append(", ").append(SqlIdentifiers.quote(columns[i].getColumnName()));
     }
@@ -461,6 +462,15 @@ public final class DatasetOperation extends AbstractOperation {
     return fromWhere(table, where)
         + " ORDER BY "
         + KeyOrder.orderBy(engine, connection, table, keys);
+  }
+
+  /**
+   * {@code SELECT}, followed by the optimizer hint of the queries file as a hint comment ({@code
+   * /*+ <hint>}, then the closing delimiter) when one is declared: a hint is read only right after
+   * the keyword (DEC-028).
+   */
+  public static String select(String hint) {
+    return hint == null ? "SELECT " : "SELECT /*+ " + hint + " */ ";
   }
 
   /** {@code FROM <table> [WHERE (<where>)]}: the scope of a table in the queries file. */

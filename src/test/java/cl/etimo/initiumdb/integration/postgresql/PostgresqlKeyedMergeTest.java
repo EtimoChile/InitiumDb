@@ -33,7 +33,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Tag("postgresql_integration")
 class PostgresqlKeyedMergeTest {
 
-  private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine");
+  /** Logs every statement, so that a test can see the text the database received. */
+  private static final PostgreSQLContainer POSTGRES =
+      new PostgreSQLContainer("postgres:17-alpine")
+          .withCommand("postgres", "-c", "fsync=off", "-c", "log_statement=all");
 
   @TempDir Path root;
 
@@ -68,7 +71,8 @@ class PostgresqlKeyedMergeTest {
         "CREATE TABLE km.amount (n NUMERIC, note INT)",
         "CREATE TABLE km.ident (u UUID, note INT)",
         "CREATE TABLE km.stamp (t TIMESTAMP, d DATE, note INT)",
-        "CREATE TABLE km.reading (v DOUBLE PRECISION, at TIMESTAMPTZ)");
+        "CREATE TABLE km.reading (v DOUBLE PRECISION, at TIMESTAMPTZ)",
+        "CREATE TABLE km.hinted (id INT PRIMARY KEY, grp INT, note VARCHAR(20))");
   }
 
   @AfterAll
@@ -98,7 +102,8 @@ class PostgresqlKeyedMergeTest {
         "DELETE FROM km.code",
         "DELETE FROM km.amount",
         "DELETE FROM km.ident",
-        "DELETE FROM km.stamp");
+        "DELETE FROM km.stamp",
+        "DELETE FROM km.hinted");
   }
 
   private static Connection connection() throws SQLException {
@@ -530,6 +535,38 @@ class PostgresqlKeyedMergeTest {
     assertThat(prepared.out()).contains("hub: 1 deleted");
     assertThat(scalar("SELECT string_agg(id::text, ',') FROM km.hub")).isEqualTo("1");
     assertThat(scalar("SELECT hub_id::text FROM km.\"hub line\"")).isEqualTo("1");
+  }
+
+  @Test
+  void theHintOfATableReachesTheDatabaseAfterSelectAndChangesNoRow() throws Exception {
+    // Spec: README.md > Capture queries (hint: read by pg_hint_plan, a comment without it) and
+    // DEC-028
+    // Given: a hint this database, without pg_hint_plan, reads as a comment
+    execute(
+        "INSERT INTO km.hinted VALUES (1, 1, 'a')",
+        "INSERT INTO km.hinted VALUES (2, 1, 'b')",
+        "INSERT INTO km.hinted VALUES (3, 2, 'c')");
+    EngineScenario scenario =
+        scenario(
+            "  - name: hinted\n    where: grp = 1\n    delete: true\n"
+                + "    hint: IndexScan(hinted hinted_pkey)\n",
+            null);
+    EngineScenario.Result captured = scenario.capture();
+    execute("UPDATE km.hinted SET note = 'changed' WHERE id = 2");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: both the capture query and the read of the target begin with the hint
+    assertThat(captured.exitCode()).as(captured.err()).isZero();
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("hinted: merged by key id: 1 unchanged, 1 updated, 0 inserted, 0 deleted");
+    String log = POSTGRES.getLogs();
+    assertThat(log)
+        .contains("SELECT /*+ IndexScan(hinted hinted_pkey) */ * FROM \"hinted\"")
+        .contains("SELECT /*+ IndexScan(hinted hinted_pkey) */ tableoid::text");
+    assertThat(scalar("SELECT note FROM km.hinted WHERE id = 2")).isEqualTo("b");
   }
 
   @Test
