@@ -107,7 +107,8 @@ class DatasetTypesTest {
     // Then: only the column that needed it is listed, and every value comes back unchanged
     assertThat(fx.read("CRM.dataset.xml"))
         .contains("<dataset idb-encoded-values=\"CUSTOMER/NAME\">")
-        .contains("NAME=\"Ana &#128512;_x001B_x\"")
+        .contains("NAME=\"Ana 😀_x001B_x\"")
+        .doesNotContain("&#55357;")
         .contains("NAME=\"_x0001_a_b_xFFFF_\"")
         .contains("NAME=\"plain\"");
     assertThat(run.exitCode()).as(run.err()).isZero();
