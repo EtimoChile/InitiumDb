@@ -70,12 +70,12 @@ public final class CaptureService {
               + caseConfig.databases().size();
       long start = System.nanoTime();
       try {
-        int tables = captureStep(step, environment, resolver, out);
+        Stats stats = captureStep(step, environment, resolver, out);
         out.println(
             label
                 + ": captured "
-                + tables
-                + " table(s) into "
+                + stats
+                + " into "
                 + step.dataset()
                 + " in "
                 + PrepareService.seconds(System.nanoTime() - start));
@@ -87,7 +87,15 @@ public final class CaptureService {
     }
   }
 
-  private static int captureStep(
+  /** What an alias step handled, as both commands report it: tables and rows. */
+  record Stats(int tables, long rows) {
+    @Override
+    public String toString() {
+      return tables + " table(s), " + rows + " row(s)";
+    }
+  }
+
+  private static Stats captureStep(
       DatabaseStep step,
       EnvironmentConfig environment,
       ConnectionResolver resolver,
@@ -107,10 +115,10 @@ public final class CaptureService {
       IDatabaseConnection dbunit = DbUnitSession.open(connection, engine, queries.schema());
       List<Map.Entry<TableQuery, String>> sql =
           queries(connection, dbunit, engine, queries, step.queries());
-      write(connection, dbunit, sql, step.dataset(), out);
+      long rows = write(connection, dbunit, sql, step.dataset(), out);
       connection.rollback();
+      return new Stats(queries.tables().size(), rows);
     }
-    return queries.tables().size();
   }
 
   /**
@@ -168,13 +176,15 @@ public final class CaptureService {
    * extra is run to count them), then moves it over the target, so a failed capture never clobbers
    * a good dataset.
    */
-  private static void write(
+  private static long write(
       Connection connection,
       IDatabaseConnection dbunit,
       List<Map.Entry<TableQuery, String>> queries,
       Path target,
       PrintStream out)
       throws SQLException, DatabaseUnitException, IOException {
+    long datasetStart = System.nanoTime();
+    long total = 0;
     Path absolute = target.toAbsolutePath();
     Files.createDirectories(absolute.getParent());
     Path temp = Files.createTempFile(absolute.getParent(), ".idb-capture-", ".tmp");
@@ -194,6 +204,7 @@ public final class CaptureService {
           long rows =
               writeTable(
                   connection, dbunit, table, query.getValue(), writer, columns, encoded, escaped);
+          total += rows;
           out.println(
               "  "
                   + table.name()
@@ -211,6 +222,12 @@ public final class CaptureService {
       root.put(DatasetValues.ATTRIBUTE, String.join(" ", escaped));
       DatasetColumns.writeWithDtd(temp, withDtd, columns, root);
       Files.move(withDtd, absolute, StandardCopyOption.REPLACE_EXISTING);
+      out.println(
+          "  dataset: "
+              + total
+              + " row(s) in "
+              + PrepareService.seconds(System.nanoTime() - datasetStart));
+      return total;
     } finally {
       Files.deleteIfExists(temp);
       Files.deleteIfExists(withDtd);

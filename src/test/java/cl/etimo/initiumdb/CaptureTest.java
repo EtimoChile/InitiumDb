@@ -38,6 +38,18 @@ class CaptureTest {
   }
 
   @Test
+  void captureReportsTheDatasetTotalAndTheStepSummaryAsPrepareDoes() {
+    // Spec: README.md > idb-capture (a dataset line and an alias line with tables and rows)
+    // When
+    CliRun run = fx.capture();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(run.out())
+        .containsPattern("  dataset: \\d+ row\\(s\\) in \\d+\\.\\d\\d s")
+        .containsPattern("captured \\d+ table\\(s\\), \\d+ row\\(s\\) into .* in \\d+\\.\\d\\d s");
+  }
+
+  @Test
   void capturedDatasetDeclaresEveryColumnEvenWhenAllValuesAreNull() {
     // Spec: README.md > Captured dataset (Flat XML omits NULLs, so columns are declared)
     // Given

@@ -33,11 +33,11 @@ import org.dbunit.dataset.datatype.DataType;
  * DEFERRABLE INITIALLY DEFERRED} are therefore checked at the end of each batch.
  *
  * <p>Same inputs and rules as {@code REFRESH}: forward-only (streaming) datasets, keys taken from
- * the database, a table without a primary key is rejected. One difference: an attribute absent from
- * a row means {@code NULL} (Flat XML does not write nulls), so it overwrites the stored value;
- * {@code REFRESH} would leave it unchanged. Tables with columns of a type that is unsafe to bind in
- * an upsert (LOBs, engine-specific types), or that the engine cannot upsert safely (see {@link
- * #canUpsert}), are applied with DBUnit's own {@code REFRESH}.
+ * the database, a table without a primary key is rejected. An attribute absent from a row means
+ * {@code NULL} (Flat XML does not write nulls) and overwrites the stored value, as {@code REFRESH}
+ * does. Tables with columns of a type that is unsafe to bind in an upsert (LOBs, engine-specific
+ * types), or that the engine cannot upsert safely (see {@link #canUpsert}), are applied with
+ * DBUnit's own {@code REFRESH}.
  */
 public abstract class BatchedUpsertOperation extends TableOperation {
 
