@@ -197,7 +197,7 @@ class PrepareTest {
     assertThat(run.out())
         .containsPattern("CUSTOMER: 2 row\\(s\\) in \\d+\\.\\d\\d s")
         .containsPattern("dataset: 3 row\\(s\\) in \\d+\\.\\d\\d s \\((dbunit|optimized)\\)")
-        .containsPattern("prepared from .* in \\d+\\.\\d\\d s");
+        .containsPattern("prepared \\d+ table\\(s\\), 3 row\\(s\\) from .* in \\d+\\.\\d\\d s");
   }
 
   @Test
@@ -246,7 +246,7 @@ class PrepareTest {
 
   @Test
   void prepareDoesNotDeleteRowsOutsideTheDataset() {
-    // Spec: README.md > idb-prepare (REFRESH does not delete extra rows)
+    // Spec: README.md > idb-prepare (an upsert does not delete extra rows)
     // Given
     fx.sql("INSERT INTO CUSTOMER VALUES (1999, 'Extra', 'ACTIVE')");
     // When

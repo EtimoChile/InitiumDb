@@ -100,10 +100,12 @@ public final class PrepareService {
               + caseConfig.databases().size();
       try {
         long start = System.nanoTime();
-        prepareStep(step, environment, resolver, out, mode);
+        CaptureService.Stats stats = prepareStep(step, environment, resolver, out, mode);
         out.println(
             label
-                + ": prepared from "
+                + ": prepared "
+                + stats
+                + " from "
                 + step.dataset()
                 + " in "
                 + seconds(System.nanoTime() - start));
@@ -116,7 +118,7 @@ public final class PrepareService {
     }
   }
 
-  private static void prepareStep(
+  private static CaptureService.Stats prepareStep(
       DatabaseStep step,
       EnvironmentConfig environment,
       ConnectionResolver resolver,
@@ -192,6 +194,7 @@ public final class PrepareService {
                       + String.join(", ", keyed.stream().map(KeyedTable::name).toList()))
               + ")");
       execute(connection, post, variables, "post hook", out);
+      return new CaptureService.Stats(structure.columns().getTableNames().length, progress.total());
     }
   }
 
