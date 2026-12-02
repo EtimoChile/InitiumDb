@@ -194,8 +194,7 @@ public final class CaptureService {
       Set<String> encoded = new LinkedHashSet<>();
       Set<String> escaped = new LinkedHashSet<>();
       try (Writer stream =
-          new SurrogatePairWriter(
-              new OutputStreamWriter(Files.newOutputStream(temp), StandardCharsets.UTF_8))) {
+          new OutputStreamWriter(Files.newOutputStream(temp), StandardCharsets.UTF_8)) {
         FlatXmlWriter writer = new FlatXmlWriter(stream, StandardCharsets.UTF_8);
         writer.startDataSet();
         for (Map.Entry<TableQuery, String> query : queries) {
