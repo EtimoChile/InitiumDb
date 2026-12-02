@@ -198,6 +198,53 @@ class CaptureTest {
   }
 
   @Test
+  void aHintGoesRightAfterSelectAndLeavesTheCapturedScopeUnchanged() {
+    // Spec: README.md > Capture queries (hint) and DEC-028
+    // Given: a hint on a table selected by where
+    fx.write(
+        "CRM.queries.yml",
+        "tables:\n  - name: CUSTOMER\n    where: CUSTOMER_ID IN (1001, 1002)\n"
+            + "    hint: INDEX(CUSTOMER CUSTOMER_PK)\n");
+    // When
+    CliRun run = fx.capture();
+    // Then: a database without that hint reads it as a comment and returns the same rows
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    String dataset = fx.read("CRM.dataset.xml");
+    assertThat(dataset).contains("Demo One").contains("Demo Two").doesNotContain("Not Selected");
+  }
+
+  @Test
+  void theFailedQueryOfAHintedTableShowsTheHintAfterSelect() {
+    // Spec: README.md > Capture queries (hint) and DEC-028; Errors (the failed statement is shown)
+    // Given
+    fx.write(
+        "CRM.queries.yml",
+        "tables:\n  - name: ACCOUNT\n    where: NO_SUCH_COLUMN = 1\n    hint: FULL(ACCOUNT)\n");
+    // When
+    CliRun run = fx.capture();
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err())
+        .contains("SELECT /*+ FULL(ACCOUNT) */ * FROM \"ACCOUNT\" WHERE ( NO_SUCH_COLUMN = 1 )");
+  }
+
+  @Test
+  void aHintThatHoldsACommentDelimiterIsRejectedAndTheDatasetKept() {
+    // Spec: README.md > Capture queries (hint: without '/*+' and '*/') and DEC-028
+    for (String hint : new String[] {"'FULL(ACCOUNT) */ x'", "'/*+ FULL(ACCOUNT)'", "[FULL]"}) {
+      // Given
+      fx.write("CRM.dataset.xml", "<dataset/>");
+      fx.write("CRM.queries.yml", "tables:\n  - name: ACCOUNT\n    hint: " + hint + "\n");
+      // When
+      CliRun run = fx.capture();
+      // Then
+      assertThat(run.exitCode()).as(hint).isEqualTo(1);
+      assertThat(run.err()).as(hint).contains("'hint'");
+      assertThat(fx.read("CRM.dataset.xml")).isEqualTo("<dataset/>");
+    }
+  }
+
+  @Test
   void aKeyColumnThatIsNotInTheTableIsRejected() {
     // Spec: README.md > Capture queries (key)
     // Given

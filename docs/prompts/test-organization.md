@@ -25,6 +25,6 @@ Contract-to-class map (extend as contracts are defined):
 | README > Captured dataset (values per type) | `DatasetTypesTest`; per engine `integration/<engine>/*TypeRoundTripTest` |
 | README > Directory layout (shipped `examples/<engine>`) | per engine `integration/<engine>/*ExampleTest` |
 | README > Captured dataset (table order, keys, grants) | per engine `integration/<engine>/*TableOrderTest` |
-| README > Capture queries (`where`, `key`, `delete`; `sql` rejected) | `CaptureTest` |
-| README > Merge by key (key order, merge, deletes, LOBs) | per engine `integration/<engine>/*KeyedMergeTest` |
+| README > Capture queries (`where`, `key`, `delete`, `hint`; `sql` rejected) | `CaptureTest`; hints per engine `integration/<engine>/*KeyedMergeTest` |
+| README > Merge by key (key order, merge, deletes, LOBs) | per engine `integration/<engine>/*KeyedMergeTest`; Oracle single-byte character set `OracleSingleByteKeyOrderTest` |
 | README > Hook variables (`idb:set`, binds, literals, identifiers) | `HookVariablesTest`; literals per engine `db/HookLiteralContractTest`; per engine `integration/<engine>/*HookVariablesTest` |
