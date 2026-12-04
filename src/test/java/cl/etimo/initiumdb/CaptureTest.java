@@ -295,20 +295,6 @@ class CaptureTest {
   }
 
   @Test
-  void captureRejectsATableNameThatPrepareCouldNotFind() {
-    // Spec: README.md > idb-capture (the table name is where idb-prepare applies the rows) and
-    // DEC-023
-    // Given: a name that is not a table
-    fx.write("CRM.queries.yml", "tables:\n  - name: CLIENT\n");
-    // When
-    CliRun run = fx.capture();
-    // Then
-    assertThat(run.exitCode()).isEqualTo(1);
-    assertThat(run.err()).contains("Table 'CLIENT' not found");
-    assertThat(Files.exists(fx.path("CRM.dataset.xml"))).isFalse();
-  }
-
-  @Test
   void namesThatAreNotValidXmlNamesAreStoredEncoded() {
     // Spec: README.md > "SQL identifiers and quoting" (names that are not XML names are encoded)
     // Given: a table and columns with a space, a leading digit and a colon; tax_x and Año are

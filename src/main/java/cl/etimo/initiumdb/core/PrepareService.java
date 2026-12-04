@@ -181,7 +181,7 @@ public final class PrepareService {
               reader,
               step.queries().getFileName().toString(),
               out::println);
-      refresh(connection, engine, schema, dataSet, operation);
+      refresh(connection, engine, dataSet, operation);
       // tables with 'key' or 'delete' are always merged, whatever --refresh says (DEC-027)
       out.println(
           "  dataset: "
@@ -208,13 +208,9 @@ public final class PrepareService {
    * table in progress. The boundaries contain no user SQL, so no hook can interfere with them.
    */
   private static void refresh(
-      Connection connection,
-      DatabaseEngine engine,
-      String schema,
-      IDataSet dataSet,
-      DatabaseOperation operation)
+      Connection connection, DatabaseEngine engine, IDataSet dataSet, DatabaseOperation operation)
       throws SQLException, DatabaseUnitException {
-    IDatabaseConnection dbunit = DbUnitSession.open(connection, engine, schema);
+    IDatabaseConnection dbunit = DbUnitSession.open(connection, engine);
     connection.setAutoCommit(false);
     try {
       operation.execute(dbunit, dataSet);
