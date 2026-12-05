@@ -340,17 +340,26 @@ public final class PostgresqlEngine implements DatabaseEngine {
    * when one of them fires in this session: {@code ALTER TABLE ... DISABLE TRIGGER ALL} disables
    * them ({@code D}); {@code O} fires unless {@code session_replication_role} is {@code replica},
    * {@code R} only then, {@code A} always. A key {@code NOT ENFORCED} has no trigger.
+   *
+   * <p>The keys read are those referencing the table or a partitioned table it is a partition of.
+   * Each is returned with the constraints cloned from it, each naming its own referencing table, so
+   * that a case naming a partition of the referencing table finds it.
    */
   @Override
   public List<Reference> enforcedReferences(Connection connection, StoredTable table)
       throws SQLException {
     String sql =
-        "WITH RECURSIVE fk (root, oid) AS ("
+        "WITH RECURSIVE target (oid) AS ("
+            + " SELECT pc.oid FROM pg_class pc JOIN pg_namespace pn ON pn.oid = pc.relnamespace"
+            + " WHERE pn.nspname = ? AND pc.relname = ?),"
+            // the table and, for a partition, the partitioned tables above it
+            + " referenced (oid) AS ("
+            + " SELECT oid FROM target"
+            + " UNION SELECT a.relid FROM target CROSS JOIN LATERAL pg_partition_ancestors(target.oid) a),"
+            + " fk (root, oid) AS ("
             + " SELECT con.oid, con.oid FROM pg_constraint con"
-            + " JOIN pg_class pc ON pc.oid = con.confrelid"
-            + " JOIN pg_namespace pn ON pn.oid = pc.relnamespace"
             + " WHERE con.contype = 'f' AND con.conparentid = 0"
-            + " AND pn.nspname = ? AND pc.relname = ?"
+            + " AND con.confrelid IN (SELECT oid FROM referenced)"
             + " UNION ALL"
             + " SELECT fk.root, d.oid FROM pg_constraint d JOIN fk ON d.conparentid = fk.oid),"
             + " enforced AS ("
@@ -360,7 +369,8 @@ public final class PostgresqlEngine implements DatabaseEngine {
             + " OR t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'"
             + " OR t.tgenabled = 'R' AND current_setting('session_replication_role') = 'replica'))"
             + " SELECT cn.nspname, cc.relname, con.conname, con.confdeltype, ca.attname, pa.attname"
-            + " FROM enforced e JOIN pg_constraint con ON con.oid = e.root"
+            // every constraint of the tree, so that a partition of the referencing table is named
+            + " FROM enforced e JOIN fk ON fk.root = e.root JOIN pg_constraint con ON con.oid = fk.oid"
             + " JOIN pg_class cc ON cc.oid = con.conrelid"
             + " JOIN pg_namespace cn ON cn.oid = cc.relnamespace"
             + " CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY"

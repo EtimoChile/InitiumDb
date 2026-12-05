@@ -44,7 +44,16 @@ class PostgresqlOtherSchemaTest {
         "CREATE TABLE audit.note (id INT PRIMARY KEY, parent_id INT REFERENCES app.parent (id))",
         // the same name in both schemas, with different columns
         "CREATE TABLE app.dup (id INT PRIMARY KEY, a VARCHAR(20))",
-        "CREATE TABLE audit.dup (id INT PRIMARY KEY, b VARCHAR(20))");
+        "CREATE TABLE audit.dup (id INT PRIMARY KEY, b VARCHAR(20))",
+        // a partitioned child, whose partition the case names
+        "CREATE TABLE audit.pnote (id INT, parent_id INT REFERENCES app.parent (id))"
+            + " PARTITION BY RANGE (id)",
+        "CREATE TABLE audit.pnote_low PARTITION OF audit.pnote FOR VALUES FROM (0) TO (1000)",
+        "ALTER TABLE audit.pnote_low ADD PRIMARY KEY (id)",
+        // a partitioned parent, whose partition the case names
+        "CREATE TABLE app.pparent (id INT PRIMARY KEY) PARTITION BY RANGE (id)",
+        "CREATE TABLE app.pparent_low PARTITION OF app.pparent FOR VALUES FROM (0) TO (1000)",
+        "CREATE TABLE audit.pchild (id INT PRIMARY KEY, pparent_id INT REFERENCES app.pparent (id))");
   }
 
   @AfterAll
@@ -58,9 +67,12 @@ class PostgresqlOtherSchemaTest {
         "ALTER TABLE app.parent ENABLE TRIGGER ALL",
         "DELETE FROM audit.log",
         "DELETE FROM audit.note",
+        "DELETE FROM audit.pnote",
         "DELETE FROM app.parent",
         "DELETE FROM app.dup",
-        "DELETE FROM audit.dup");
+        "DELETE FROM audit.dup",
+        "DELETE FROM audit.pchild",
+        "DELETE FROM app.pparent");
   }
 
   private static Connection connection() throws SQLException {
@@ -223,6 +235,51 @@ class PostgresqlOtherSchemaTest {
         .contains("parent: merged by key id: 1 unchanged, 0 updated, 0 inserted, 1 deleted")
         .doesNotContain("to delete");
     assertThat(scalar("SELECT string_agg(id::text, ',') FROM app.parent")).isEqualTo("1");
+  }
+
+  @Test
+  void aPartitionOfAChildDefersTheDeletesOfItsParent() throws Exception {
+    // Spec: DEC-029 (a reference is matched against the table the case names, a partition included)
+    // Given: the case names a partition of the partitioned child, which moves its reference
+    execute(
+        "INSERT INTO app.parent VALUES (1, 'kept'), (2, 'gone')",
+        "INSERT INTO audit.pnote VALUES (20, 2)");
+    EngineScenario scenario =
+        scenario(
+            "  - name: parent\n    delete: true\n  - name: pnote_low\n    delete: true\n",
+            "<parent id=\"1\" name=\"kept\"/>\n<pnote_low id=\"20\" parent_id=\"1\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("parent: merged by key id: 1 unchanged, 0 updated, 0 inserted, 1 to delete")
+        .contains("parent: 1 deleted");
+    assertThat(scalar("SELECT string_agg(id::text, ',') FROM app.parent")).isEqualTo("1");
+    assertThat(scalar("SELECT parent_id::text FROM audit.pnote")).isEqualTo("1");
+  }
+
+  @Test
+  void aPartitionOfAParentWaitsForAChildOfThePartitionedTable() throws Exception {
+    // Spec: DEC-029 (a reference to a partitioned table holds back the deletes of its partitions)
+    // Given: the case names a partition of the partitioned parent
+    execute("INSERT INTO app.pparent VALUES (1), (2)", "INSERT INTO audit.pchild VALUES (20, 2)");
+    EngineScenario scenario =
+        scenario(
+            "  - name: pparent_low\n    delete: true\n  - name: pchild\n    delete: true\n",
+            "<pparent_low id=\"1\"/>\n<pchild id=\"20\" pparent_id=\"1\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("pparent_low: merged by key id: 1 unchanged, 0 updated, 0 inserted, 1 to delete")
+        .contains("pparent_low: 1 deleted");
+    assertThat(scalar("SELECT string_agg(id::text, ',') FROM app.pparent")).isEqualTo("1");
   }
 
   @Test
