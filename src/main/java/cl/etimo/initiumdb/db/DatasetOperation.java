@@ -2,7 +2,6 @@ package cl.etimo.initiumdb.db;
 
 import cl.etimo.initiumdb.core.InitiumDbException;
 import java.sql.Connection;
-import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -13,7 +12,6 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -74,6 +72,8 @@ public final class DatasetOperation extends AbstractOperation {
   private final String file;
   private final Consumer<String> report;
   private Connection reader;
+  private SessionTables tables;
+  private Set<StoredTable> storedCaseTables;
 
   /**
    * @param refresh applies the tables without {@code key} or {@code delete}
@@ -95,8 +95,8 @@ public final class DatasetOperation extends AbstractOperation {
     this.engine = engine;
     this.refresh = refresh;
     keyed.forEach(table -> this.keyed.put(table.name(), table));
-    keyed.forEach(table -> this.caseTables.add(upper(table.name())));
-    caseTables.forEach(table -> this.caseTables.add(upper(table)));
+    keyed.forEach(table -> this.caseTables.add(table.name()));
+    this.caseTables.addAll(caseTables);
     this.readerSource = readerSource;
     this.file = file;
     this.report = report;
@@ -108,6 +108,8 @@ public final class DatasetOperation extends AbstractOperation {
     try {
       apply(connection, dataSet);
     } finally {
+      tables = null;
+      storedCaseTables = null;
       if (reader != null) {
         try {
           reader.close();
@@ -121,6 +123,10 @@ public final class DatasetOperation extends AbstractOperation {
   private void apply(IDatabaseConnection connection, IDataSet dataSet)
       throws DatabaseUnitException, SQLException {
     IDataSet database = connection.createDataSet();
+    tables =
+        database instanceof SessionDataSet session
+            ? session.tables()
+            : new SessionTables(engine, connection.getConnection(), connection.getConfig());
     Set<String> merged = new HashSet<>();
     List<Deletion> deferred = new ArrayList<>();
     ITableIterator tables = dataSet.iterator();
@@ -187,8 +193,16 @@ public final class DatasetOperation extends AbstractOperation {
     Shape shape = shape(scope.name(), table, dbMeta, keys);
     Connection writer = dbunit.getConnection();
     Writes writes;
+    String guard = null;
     try {
-      boolean later = scope.delete() && referenced(writer, dbMeta);
+      boolean later = false;
+      if (scope.delete()) {
+        // read now, after the pre hook, which may have enabled or disabled constraints (DEC-029)
+        StoredTable stored = stored(scope.name());
+        List<Reference> references = engine.enforcedReferences(writer, stored);
+        later = referenced(stored, references);
+        guard = later ? unreferenced(scope.name(), stored, references) : null;
+      }
       writes = new Writes(writer, scope.name(), shape, scope.delete(), later);
       // the reader sees only what is committed
       DbUnitRefreshOperation.commitIfManual(writer);
@@ -204,7 +218,7 @@ public final class DatasetOperation extends AbstractOperation {
       extra = writes.deleted + " deleted";
     } else {
       extra = writes.extra + " to delete";
-      deferred.add(new Deletion(scope.name(), writes.later, unreferenced(writer, dbMeta)));
+      deferred.add(new Deletion(scope.name(), writes.later, guard));
     }
     report.accept(
         "  "
@@ -230,89 +244,71 @@ public final class DatasetOperation extends AbstractOperation {
     return reader;
   }
 
+  /** The table {@code name} reaches; it was found when its metadata was read. */
+  private StoredTable stored(String name) throws SQLException {
+    return tables
+        .resolve(name)
+        .orElseThrow(() -> new InitiumDbException("Table '" + name + "' not found."));
+  }
+
   /**
-   * Whether another table of the case, or the table itself, references the table without deleting
-   * in cascade. Its extra rows are then deleted once every table has been applied: a child row
-   * merged later may still reference one of them. A table referencing itself always waits, because
-   * a cascade would remove rows of the pass in progress.
+   * Whether another table of the case, or the table itself, references the table through a foreign
+   * key the database enforces, without deleting in cascade. Its extra rows are then deleted once
+   * every table has been applied: a child row merged later may still reference one of them. A table
+   * referencing itself always waits, because a cascade would remove rows of the pass in progress.
+   * Tables are compared as stored, so a table of the case in another schema, reached through a
+   * synonym or the {@code search_path}, counts too (DEC-029).
    */
-  private boolean referenced(Connection connection, ITableMetaData table)
-      throws SQLException, DataSetException {
-    String name = table.getTableName();
-    String owner = connection.getSchema();
-    DatabaseMetaData meta = connection.getMetaData();
-    try (ResultSet references = meta.getExportedKeys(null, owner, name)) {
-      while (references.next()) {
-        String child = references.getString("FKTABLE_NAME");
-        String childSchema = references.getString("FKTABLE_SCHEM");
-        boolean sameSchema =
-            owner == null || childSchema == null || owner.equalsIgnoreCase(childSchema);
-        if (!sameSchema) {
-          continue;
-        }
-        if (child.equalsIgnoreCase(name)) {
-          return true;
-        }
-        if (caseTables.contains(upper(child))
-            && references.getShort("DELETE_RULE") != DatabaseMetaData.importedKeyCascade) {
-          return true;
-        }
+  private boolean referenced(StoredTable table, List<Reference> references) throws SQLException {
+    for (Reference reference : references) {
+      if (reference.child().equals(table)
+          || !reference.cascade() && storedCaseTables().contains(reference.child())) {
+        return true;
       }
     }
     return false;
   }
 
+  private Set<StoredTable> storedCaseTables() throws SQLException {
+    if (storedCaseTables == null) {
+      storedCaseTables = new HashSet<>();
+      for (String name : caseTables) {
+        tables.resolve(name).ifPresent(storedCaseTables::add);
+      }
+    }
+    return storedCaseTables;
+  }
+
   /**
    * The condition, on the row deleted as {@code idb_row}, that no other row of the table references
-   * it through a foreign key of the table to itself; {@code null} when the table has none.
+   * it through an enforced foreign key of the table to itself; {@code null} when it has none. The
+   * table is named as the case names it, which unqualified SQL resolves to {@code table}.
    */
-  private static String unreferenced(Connection connection, ITableMetaData table)
-      throws SQLException, DataSetException {
-    String name = table.getTableName();
-    String owner = connection.getSchema();
-    // the column pairs of each foreign key, by name (by position when the driver gives none)
-    Map<String, List<String[]>> keys = new LinkedHashMap<>();
-    int unnamed = 0;
-    try (ResultSet imported = connection.getMetaData().getImportedKeys(null, owner, name)) {
-      while (imported.next()) {
-        String parentSchema = imported.getString("PKTABLE_SCHEM");
-        boolean sameSchema =
-            owner == null || parentSchema == null || owner.equalsIgnoreCase(parentSchema);
-        if (!sameSchema || !name.equalsIgnoreCase(imported.getString("PKTABLE_NAME"))) {
-          continue;
-        }
-        String key = imported.getString("FK_NAME");
-        if (key == null) {
-          unnamed += imported.getShort("KEY_SEQ") == 1 ? 1 : 0;
-          key = "#" + unnamed;
-        }
-        keys.computeIfAbsent(key, k -> new ArrayList<>())
-            .add(
-                new String[] {
-                  SqlIdentifiers.quote(imported.getString("FKCOLUMN_NAME")),
-                  SqlIdentifiers.quote(imported.getString("PKCOLUMN_NAME"))
-                });
+  private static String unreferenced(String name, StoredTable table, List<Reference> references) {
+    List<String> conditions = new ArrayList<>();
+    for (Reference reference : references) {
+      if (!reference.child().equals(table)) {
+        continue;
       }
-    }
-    if (keys.isEmpty()) {
-      return null;
-    }
-    List<String> references = new ArrayList<>();
-    for (List<String[]> pairs : keys.values()) {
       List<String> refers = new ArrayList<>();
       List<String> same = new ArrayList<>();
-      for (String[] pair : pairs) {
-        refers.add("idb_ref." + pair[0] + " = idb_row." + pair[1]);
+      for (int i = 0; i < reference.columns().size(); i++) {
+        String column = SqlIdentifiers.quote(reference.columns().get(i));
+        String referenced = SqlIdentifiers.quote(reference.referenced().get(i));
+        refers.add("idb_ref." + column + " = idb_row." + referenced);
         // the referenced columns are unique: equal only on the row itself
-        same.add("idb_ref." + pair[1] + " = idb_row." + pair[1]);
+        same.add("idb_ref." + referenced + " = idb_row." + referenced);
       }
-      references.add(
+      conditions.add(
           "(" + String.join(" AND ", refers) + " AND NOT (" + String.join(" AND ", same) + "))");
+    }
+    if (conditions.isEmpty()) {
+      return null;
     }
     return "NOT EXISTS (SELECT 1 FROM "
         + SqlIdentifiers.quote(name)
         + " idb_ref WHERE "
-        + String.join(" OR ", references)
+        + String.join(" OR ", conditions)
         + ")";
   }
 
@@ -928,10 +924,6 @@ public final class DatasetOperation extends AbstractOperation {
     } else {
       column.getDataType().setSqlValue(value, index, statement);
     }
-  }
-
-  private static String upper(String name) {
-    return name.toUpperCase(Locale.ROOT);
   }
 
   private static int count(String text, char c) {

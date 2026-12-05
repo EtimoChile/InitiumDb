@@ -4,8 +4,11 @@ import cl.etimo.initiumdb.db.DatabaseEngine;
 import cl.etimo.initiumdb.db.FloatingPointDataType;
 import cl.etimo.initiumdb.db.KeyOrder;
 import cl.etimo.initiumdb.db.LocalTimestampDataType;
+import cl.etimo.initiumdb.db.Reference;
+import cl.etimo.initiumdb.db.References;
 import cl.etimo.initiumdb.db.SqlIdentifiers;
 import cl.etimo.initiumdb.db.SqlLiterals;
+import cl.etimo.initiumdb.db.StoredTable;
 import cl.etimo.initiumdb.db.TableOperation;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -14,6 +17,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
@@ -239,6 +243,110 @@ public final class OracleEngine implements DatabaseEngine {
 
   private static boolean isDate(String typeName) {
     return typeName != null && typeName.equalsIgnoreCase("DATE");
+  }
+
+  /** Synonyms may point to synonyms; a loop of them ends here. */
+  private static final int SYNONYM_DEPTH = 32;
+
+  /**
+   * The table behind a synonym (DEC-029): a private synonym of the session's schema, or else, when
+   * that schema holds no object of the name, a public synonym; a synonym pointing to another
+   * synonym is followed, and one over a database link reaches no table here.
+   */
+  @Override
+  public Optional<StoredTable> tableElsewhere(Connection connection, String name)
+      throws SQLException {
+    String schema = connection.getSchema();
+    Optional<String[]> target = synonym(connection, schema, name);
+    if (target.isEmpty() && !hasObject(connection, schema, name)) {
+      target = synonym(connection, "PUBLIC", name);
+    }
+    for (int depth = 0; depth < SYNONYM_DEPTH && target.isPresent(); depth++) {
+      String[] next = target.get();
+      if (next[2] != null) {
+        return Optional.empty();
+      }
+      if (isTable(connection, next[0], next[1])) {
+        return Optional.of(new StoredTable(next[0], next[1]));
+      }
+      target = synonym(connection, next[0], next[1]);
+    }
+    return Optional.empty();
+  }
+
+  /** The owner, name and database link a synonym points to. */
+  private static Optional<String[]> synonym(Connection connection, String owner, String name)
+      throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            "SELECT TABLE_OWNER, TABLE_NAME, DB_LINK FROM ALL_SYNONYMS"
+                + " WHERE OWNER = ? AND SYNONYM_NAME = ?")) {
+      statement.setString(1, owner);
+      statement.setString(2, name);
+      try (ResultSet rs = statement.executeQuery()) {
+        return rs.next()
+            ? Optional.of(new String[] {rs.getString(1), rs.getString(2), rs.getString(3)})
+            : Optional.empty();
+      }
+    }
+  }
+
+  /** Whether the schema holds an object that an unqualified name reaches before public synonyms. */
+  private static boolean hasObject(Connection connection, String owner, String name)
+      throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            "SELECT 1 FROM ALL_OBJECTS WHERE OWNER = ? AND OBJECT_NAME = ? AND OBJECT_TYPE IN"
+                + " ('TABLE', 'VIEW', 'SYNONYM', 'SEQUENCE', 'PROCEDURE', 'FUNCTION', 'PACKAGE',"
+                + " 'TYPE', 'MATERIALIZED VIEW')")) {
+      statement.setString(1, owner);
+      statement.setString(2, name);
+      try (ResultSet rs = statement.executeQuery()) {
+        return rs.next();
+      }
+    }
+  }
+
+  private static boolean isTable(Connection connection, String owner, String name)
+      throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            "SELECT 1 FROM ALL_TABLES WHERE OWNER = ? AND TABLE_NAME = ? AND DROPPED = 'NO'")) {
+      statement.setString(1, owner);
+      statement.setString(2, name);
+      try (ResultSet rs = statement.executeQuery()) {
+        return rs.next();
+      }
+    }
+  }
+
+  /**
+   * Foreign keys whose constraint is {@code ENABLED} ({@code VALIDATE} or {@code NOVALIDATE}: both
+   * check every delete), from any schema whose constraints the user can see.
+   */
+  @Override
+  public List<Reference> enforcedReferences(Connection connection, StoredTable table)
+      throws SQLException {
+    String sql =
+        "SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, c.DELETE_RULE, cc.COLUMN_NAME,"
+            + " pc.COLUMN_NAME"
+            + " FROM ALL_CONSTRAINTS p"
+            + " JOIN ALL_CONSTRAINTS c ON c.R_OWNER = p.OWNER"
+            + " AND c.R_CONSTRAINT_NAME = p.CONSTRAINT_NAME"
+            + " JOIN ALL_CONS_COLUMNS cc ON cc.OWNER = c.OWNER"
+            + " AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME"
+            + " JOIN ALL_CONS_COLUMNS pc ON pc.OWNER = p.OWNER"
+            + " AND pc.CONSTRAINT_NAME = p.CONSTRAINT_NAME AND pc.POSITION = cc.POSITION"
+            + " WHERE p.OWNER = ? AND p.TABLE_NAME = ? AND p.CONSTRAINT_TYPE IN ('P', 'U')"
+            + " AND c.CONSTRAINT_TYPE = 'R' AND c.STATUS = 'ENABLED'"
+            + " ORDER BY c.OWNER, c.CONSTRAINT_NAME, cc.POSITION";
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      statement.setString(1, table.schema());
+      statement.setString(2, table.name());
+      try (ResultSet rs = statement.executeQuery()) {
+        return References.read(rs, "CASCADE");
+      }
+    }
   }
 
   @Override

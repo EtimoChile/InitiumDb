@@ -112,7 +112,7 @@ public final class CaptureService {
       connection.setReadOnly(true);
       engine.useSchema(connection, queries.schema());
       engine.keyOrderSession(connection);
-      IDatabaseConnection dbunit = DbUnitSession.open(connection, engine, queries.schema());
+      IDatabaseConnection dbunit = DbUnitSession.open(connection, engine);
       List<Map.Entry<TableQuery, String>> sql =
           queries(connection, dbunit, engine, queries, step.queries());
       long rows = write(connection, dbunit, sql, step.dataset(), out);
@@ -148,8 +148,9 @@ public final class CaptureService {
         throw new InitiumDbException(
             "Table '"
                 + table.name()
-                + "' not found in the schema: idb-prepare applies its rows to the table of that"
-                + " name; correct the name in "
+                + "' not found: no table of the session's schema has that name, and it reaches"
+                + " no table through an Oracle synonym or the PostgreSQL search_path;"
+                + " idb-prepare applies its rows to the table of that name; correct the name in "
                 + file
                 + ".");
       }

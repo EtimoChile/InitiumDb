@@ -8,6 +8,7 @@ import java.sql.Types;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.List;
 import java.util.Optional;
 import org.dbunit.database.DatabaseConfig;
 import org.dbunit.dataset.Column;
@@ -30,6 +31,23 @@ public interface DatabaseEngine {
    * {@code null} or blank schema leaves the session unchanged.
    */
   void useSchema(Connection connection, String schema) throws SQLException;
+
+  /**
+   * The table that unqualified SQL reaches through {@code name} when the session's schema holds no
+   * table of that name, or empty when it reaches none (DEC-029): Oracle follows a synonym,
+   * PostgreSQL the later schemas of the {@code search_path}. Defaults to empty.
+   */
+  default Optional<StoredTable> tableElsewhere(Connection connection, String name)
+      throws SQLException {
+    return Optional.empty();
+  }
+
+  /**
+   * The foreign keys referencing {@code table} that the database enforces, on this connection and
+   * in its current state, when rows of the table are deleted (DEC-029). A disabled constraint, or
+   * one whose triggers do not fire in this session, is left out.
+   */
+  List<Reference> enforcedReferences(Connection connection, StoredTable table) throws SQLException;
 
   /**
    * The operation that applies a dataset by updating matching rows and inserting missing ones.
