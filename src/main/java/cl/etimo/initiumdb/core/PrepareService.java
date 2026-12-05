@@ -161,8 +161,7 @@ public final class PrepareService {
       String sessionSchema = keyed.isEmpty() ? null : engine.sessionSchema(connection);
       DatasetOperation.ReaderSource reader =
           () -> {
-            Connection readerConnection =
-                resolver.resolve(environment.environment(), step.alias());
+            Connection readerConnection = resolver.resolve(environment.environment(), step.alias());
             try {
               engine.restoreSessionSchema(readerConnection, sessionSchema);
             } catch (SQLException e) {
