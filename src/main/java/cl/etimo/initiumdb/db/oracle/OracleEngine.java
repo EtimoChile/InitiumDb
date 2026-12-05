@@ -359,4 +359,20 @@ public final class OracleEngine implements DatabaseEngine {
       statement.execute("ALTER SESSION SET CURRENT_SCHEMA = " + identifier);
     }
   }
+
+  @Override
+  public String sessionSchema(Connection connection) throws SQLException {
+    try (Statement statement = connection.createStatement();
+        ResultSet rs =
+            statement.executeQuery("SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual")) {
+      rs.next();
+      return rs.getString(1);
+    }
+  }
+
+  @Override
+  public void restoreSessionSchema(Connection connection, String sessionSchema)
+      throws SQLException {
+    useSchema(connection, sessionSchema);
+  }
 }
