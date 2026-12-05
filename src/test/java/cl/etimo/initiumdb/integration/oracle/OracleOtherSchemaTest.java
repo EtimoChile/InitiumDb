@@ -56,7 +56,11 @@ class OracleOtherSchemaTest {
         // a private synonym of the same name, a public one, and a private one renaming the table
         "CREATE SYNONYM APP.LOG_ENTRY FOR AUD.LOG_ENTRY",
         "CREATE PUBLIC SYNONYM JOURNAL FOR AUD.JOURNAL",
-        "CREATE SYNONYM APP.NOTE FOR AUD.NOTE_T");
+        "CREATE SYNONYM APP.NOTE FOR AUD.NOTE_T",
+        // the same name in both schemas, with different columns
+        "CREATE TABLE APP.DUP (ID NUMBER(10) PRIMARY KEY, A VARCHAR2(20))",
+        "CREATE TABLE AUD.DUP (ID NUMBER(10) PRIMARY KEY, B VARCHAR2(20))",
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON AUD.DUP TO APP");
   }
 
   @AfterAll
@@ -71,7 +75,9 @@ class OracleOtherSchemaTest {
         "DELETE FROM AUD.LOG_ENTRY",
         "DELETE FROM AUD.JOURNAL",
         "DELETE FROM AUD.NOTE_T",
-        "DELETE FROM APP.PARENT");
+        "DELETE FROM APP.PARENT",
+        "DELETE FROM APP.DUP",
+        "DELETE FROM AUD.DUP");
   }
 
   /** The disposable instance's {@code system} account sets up and checks the data. */
@@ -212,6 +218,29 @@ class OracleOtherSchemaTest {
     assertThat(
             scalar("SELECT STATUS FROM ALL_CONSTRAINTS WHERE CONSTRAINT_NAME = 'NOTE_PARENT_FK'"))
         .isEqualTo("ENABLED");
+  }
+
+  @Test
+  void aPreHookThatChangesTheCurrentSchemaIsFollowedWhenReadingTheTarget() throws Exception {
+    // Spec: DEC-027 (the target is read from the table the merge writes) and DEC-029
+    // Given: DUP in both schemas, and a pre hook that makes AUD the current schema
+    execute(
+        "INSERT INTO APP.DUP VALUES (1, 'app')",
+        "INSERT INTO AUD.DUP VALUES (1, 'aud')",
+        "INSERT INTO AUD.DUP VALUES (2, 'extra')");
+    EngineScenario scenario =
+        scenario("  - name: DUP\n    delete: true\n", "<DUP ID=\"1\" B=\"new\"/>\n");
+    scenario.writeHook("pre", "ALTER SESSION SET CURRENT_SCHEMA = AUD;\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: only AUD.DUP is read and written
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("DUP: merged by key ID: 0 unchanged, 1 updated, 0 inserted, 1 deleted");
+    assertThat(scalar("SELECT LISTAGG(ID || '=' || B, ',') FROM AUD.DUP")).isEqualTo("1=new");
+    assertThat(scalar("SELECT LISTAGG(ID || '=' || A, ',') FROM APP.DUP")).isEqualTo("1=app");
   }
 
   @Test

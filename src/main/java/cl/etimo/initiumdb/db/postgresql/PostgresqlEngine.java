@@ -406,6 +406,26 @@ public final class PostgresqlEngine implements DatabaseEngine {
     }
   }
 
+  @Override
+  public String sessionSchema(Connection connection) throws SQLException {
+    try (Statement statement = connection.createStatement();
+        ResultSet rs = statement.executeQuery("SELECT current_setting('search_path')")) {
+      rs.next();
+      return rs.getString(1);
+    }
+  }
+
+  /** The {@code search_path} is set as PostgreSQL wrote it, bound rather than spliced. */
+  @Override
+  public void restoreSessionSchema(Connection connection, String sessionSchema)
+      throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement("SELECT set_config('search_path', ?, false)")) {
+      statement.setString(1, sessionSchema);
+      statement.execute();
+    }
+  }
+
   /**
    * DBUnit's PostgreSQL types, with {@code timestamp} kept free of the JVM's time zone, floating
    * point and {@code numeric} accepting {@code NaN} and the infinities, and the types DBUnit does
