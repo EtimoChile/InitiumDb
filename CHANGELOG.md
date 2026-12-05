@@ -8,6 +8,7 @@
 - Tables of other schemas of the same database can join a case through an Oracle synonym or a PostgreSQL `search_path` listing several schemas; a foreign key from such a table now holds back the deletes of its parent, and only foreign keys the database enforces after the pre hook (an enabled Oracle constraint, a PostgreSQL trigger that fires in the session) do so.
 - `idb-capture` accepts table and column names that are not valid XML names (spaces, symbols, a leading digit) and stores them encoded in the dataset (`"Full Name"` as `Full_x0020_Name`), listing them in the `idb-encoded` attribute of `<dataset>`; `idb-prepare` decodes them. Previously the capture failed.
 - `idb-capture` accepts text holding control characters that XML 1.0 forbids (for example `CHR(1)` or `ESC`) and stores them escaped in the dataset (`_x0001_`), listing their columns in the `idb-encoded-values` attribute of `<dataset>`; `idb-prepare` restores them. Previously the capture failed.
+- DBUnit is upgraded to 3.5.3 (and `slf4j-nop` to 2.0.18): characters outside the Basic Multilingual Plane, such as emoji, are now written to the dataset as UTF-8 instead of as a character reference (datasets captured earlier are still read), and the distribution's `lib/` no longer carries JUnit Platform jars.
 
 ## 0.7.0 - 2026-11-28
 
