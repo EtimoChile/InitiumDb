@@ -59,9 +59,7 @@ class PrepareTest {
     // Spec: README.md > Captured dataset (columns are declared even when every value is NULL)
     // Given: a captured row whose STATUS is NULL, then the database drifts
     fx.sql("INSERT INTO CUSTOMER VALUES (1005, 'Only', NULL)");
-    fx.write(
-        "CRM.queries.yml",
-        "tables:\n  - name: CUSTOMER\n    sql: SELECT * FROM CUSTOMER WHERE CUSTOMER_ID = 1005\n");
+    fx.write("CRM.queries.yml", "tables:\n  - name: CUSTOMER\n    where: CUSTOMER_ID = 1005\n");
     assertThat(fx.capture().exitCode()).isZero();
     fx.sql("UPDATE CUSTOMER SET STATUS = 'DRIFT' WHERE CUSTOMER_ID = 1005");
     // When
@@ -84,6 +82,95 @@ class PrepareTest {
     // Then
     assertThat(run.exitCode()).as(run.err()).isZero();
     assertThat(fx.value("SELECT STATUS FROM CUSTOMER WHERE CUSTOMER_ID = 8")).isEqualTo("S");
+  }
+
+  @Test
+  void encodedNamesRoundTripToTheRealTableAndColumns() {
+    // Spec: README.md > "SQL identifiers and quoting" (idb-prepare decodes the names)
+    // Given: a table whose names are not XML names, captured, then the database drifts
+    fx.sql(
+        "CREATE TABLE \"Order Line\" (\"Line Id\" INT PRIMARY KEY, \"Full Name\" VARCHAR(20),"
+            + " \"1st\" VARCHAR(10), \"a_x0020_b\" VARCHAR(10))",
+        "INSERT INTO \"Order Line\" VALUES (1, 'Ana Pérez', 'first', 'literal')");
+    fx.write("CRM.queries.yml", "tables:\n  - name: Order Line\n");
+    assertThat(fx.capture().exitCode()).isZero();
+    fx.sql(
+        "UPDATE \"Order Line\" SET \"Full Name\" = 'drift', \"1st\" = 'drift',"
+            + " \"a_x0020_b\" = 'drift'");
+    // When
+    CliRun run = fx.prepare();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(run.out()).contains("Order Line: 1 row(s)");
+    assertThat(fx.value("SELECT \"Full Name\" FROM \"Order Line\"")).isEqualTo("Ana Pérez");
+    assertThat(fx.value("SELECT \"1st\" FROM \"Order Line\"")).isEqualTo("first");
+    assertThat(fx.value("SELECT \"a_x0020_b\" FROM \"Order Line\"")).isEqualTo("literal");
+  }
+
+  @Test
+  void aDatasetDecodesOnlyTheNamesItListsAsEncoded() {
+    // Spec: README.md > "SQL identifiers and quoting" (only listed names are decoded)
+    // Given: a hand-written dataset listing one encoded column; the other column's real name
+    // holds the text of an escape and is not listed
+    fx.sql(
+        "CREATE TABLE \"T_x\" (ID INT PRIMARY KEY, \"Full Name\" VARCHAR(10),"
+            + " \"v_x0020_w\" VARCHAR(10))");
+    fx.write(
+        "CRM.dataset.xml",
+        "<dataset idb-encoded=\"T_x/Full_x0020_Name\">"
+            + "<T_x ID=\"1\" Full_x0020_Name=\"decoded\" v_x0020_w=\"literal\"/></dataset>");
+    // When
+    CliRun run = fx.prepare();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(fx.value("SELECT \"Full Name\" FROM \"T_x\"")).isEqualTo("decoded");
+    assertThat(fx.value("SELECT \"v_x0020_w\" FROM \"T_x\"")).isEqualTo("literal");
+  }
+
+  @Test
+  void aDatasetWithoutTheEncodedNamesListIsReadAsWritten() {
+    // Spec: README.md > "SQL identifiers and quoting" (datasets without the list are read as
+    // written)
+    // Given: a dataset written before encoding existed, with a real name that looks like an escape
+    fx.sql("CREATE TABLE \"T_x\" (ID INT PRIMARY KEY, \"v_x0020_w\" VARCHAR(10))");
+    fx.write("CRM.dataset.xml", "<dataset><T_x ID=\"1\" v_x0020_w=\"kept\"/></dataset>");
+    // When
+    CliRun run = fx.prepare();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(fx.value("SELECT \"v_x0020_w\" FROM \"T_x\"")).isEqualTo("kept");
+  }
+
+  @Test
+  void aDatasetUnescapesTextOnlyInTheColumnsItLists() {
+    // Spec: README.md > Captured dataset (only values of listed columns are unescaped)
+    // Given: a hand-written dataset listing NAME (under an encoded table name) but not STATUS
+    fx.sql("CREATE TABLE \"My T\" (ID INT PRIMARY KEY, NAME VARCHAR(10), STATUS VARCHAR(20))");
+    fx.write(
+        "CRM.dataset.xml",
+        "<dataset idb-encoded=\"My_x0020_T\" idb-encoded-values=\"My_x0020_T/NAME\">"
+            + "<My_x0020_T ID=\"1\" NAME=\"a_x0007_b\" STATUS=\"c_x0007_d\"/>"
+            + "<My_x0020_T ID=\"2\" STATUS=\"no name\"/></dataset>");
+    // When
+    CliRun run = fx.prepare();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(fx.value("SELECT NAME FROM \"My T\" WHERE ID = 1")).isEqualTo("a\u0007b");
+    assertThat(fx.value("SELECT STATUS FROM \"My T\" WHERE ID = 1")).isEqualTo("c_x0007_d");
+    assertThat(fx.value("SELECT NAME FROM \"My T\" WHERE ID = 2")).isNull();
+  }
+
+  @Test
+  void aDatasetWithoutTheEscapedColumnsListReadsTextAsWritten() {
+    // Spec: README.md > Captured dataset (datasets without the list are read as written)
+    // Given: a dataset written before escaping existed, holding text that looks like an escape
+    fx.write(
+        "CRM.dataset.xml", "<dataset><CUSTOMER CUSTOMER_ID=\"1\" NAME=\"a_x0007_b\"/></dataset>");
+    // When
+    CliRun run = fx.prepare();
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+    assertThat(fx.value("SELECT NAME FROM CUSTOMER WHERE CUSTOMER_ID = 1")).isEqualTo("a_x0007_b");
   }
 
   @Test
@@ -110,7 +197,7 @@ class PrepareTest {
     assertThat(run.out())
         .containsPattern("CUSTOMER: 2 row\\(s\\) in \\d+\\.\\d\\d s")
         .containsPattern("dataset: 3 row\\(s\\) in \\d+\\.\\d\\d s \\((dbunit|optimized)\\)")
-        .containsPattern("prepared from .* in \\d+\\.\\d\\d s");
+        .containsPattern("prepared \\d+ table\\(s\\), 3 row\\(s\\) from .* in \\d+\\.\\d\\d s");
   }
 
   @Test
@@ -159,7 +246,7 @@ class PrepareTest {
 
   @Test
   void prepareDoesNotDeleteRowsOutsideTheDataset() {
-    // Spec: README.md > idb-prepare (REFRESH does not delete extra rows)
+    // Spec: README.md > idb-prepare (an upsert does not delete extra rows)
     // Given
     fx.sql("INSERT INTO CUSTOMER VALUES (1999, 'Extra', 'ACTIVE')");
     // When

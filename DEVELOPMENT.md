@@ -66,6 +66,41 @@ mvn test -Poracle-integration
 
 The Oracle image is large and slow to start; allow several minutes.
 
+### What they verify
+
+Both containers, and both apply paths (the optimized upsert and DBUnit's `REFRESH`), unless noted:
+
+- **Round trip of values:** nulls, text with line breaks, tabs, outer spaces, markup, non-ASCII
+  characters, emoji and control characters, `CHAR` padding, the date and time types, binary and
+  large values, numbers, the PostgreSQL types DBUnit does not know, and generated and identity
+  columns.
+- **Table order:** tables are applied exactly in dataset order and committed batch by batch, also
+  when a table falls back to `REFRESH` between upserted tables. A child declared before its parent,
+  or a row before the row of the same table it references, fails on the foreign key and keeps what
+  was committed before it; a corrected dataset run again converges. A deferred foreign key is
+  satisfied within one batch and checked when it is committed. A reference cycle is loaded by
+  declaring a table twice (first without the reference, then with it).
+- **Keys:** rows are matched on every column of a composite primary key. A table without a primary
+  key or declared key, or one not found in the schema, fails naming it (at capture, before any
+  query runs; at prepare, keeping the tables before it).
+- **Merge by key:**
+  - a table without a primary key with duplicate rows; a `where` scope with and without `delete`;
+  - deletes in the same pass for a table without children in the case or with children that delete
+    in cascade, and in reverse table order after every table otherwise; deferred deletes of a table
+    absent from the dataset kept in declared order; the rows of a table that references itself
+    deleted children first; a child table whose name the dataset stores encoded deferring its
+    parent's deletes; a table with `delete` absent from the dataset;
+  - a dataset out of key order rejected; a table larger than a batch merged while its target is
+    read; a repeated run that writes nothing; LOBs rewritten only when they differ (Oracle);
+  - a PostgreSQL `C` collation ordered as stored; a PostgreSQL table read with one that inherits
+    it; a `char` key with a trailing tab; a floating-point key and a computed key column rejected;
+  - the database order of each kind of key agreeing with InitiumDb's: accents, case, `ñ`,
+    characters outside the Basic Multilingual Plane, empty text and `NULL`, trailing spaces, padded
+    `CHAR`, negative numbers and scales, PostgreSQL `numeric` `NaN` and infinities, dates and
+    timestamps, PostgreSQL `uuid`.
+- **Privileges:** `SELECT`, `INSERT` and `UPDATE` on the tables (on PostgreSQL also `USAGE` on the
+  schema) are enough to capture and prepare; the connecting user does not need to own the schema.
+
 ## Credential providers
 
 `idb-capture` and `idb-prepare` obtain each database password from a

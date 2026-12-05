@@ -14,13 +14,11 @@ import org.dbunit.dataset.Columns;
 import org.dbunit.dataset.DataSetException;
 import org.dbunit.dataset.IDataSet;
 import org.dbunit.dataset.ITable;
-import org.dbunit.dataset.ITableIterator;
 import org.dbunit.dataset.ITableMetaData;
 import org.dbunit.dataset.NoPrimaryKeyException;
 import org.dbunit.dataset.NoSuchColumnException;
 import org.dbunit.dataset.RowOutOfBoundsException;
 import org.dbunit.dataset.datatype.DataType;
-import org.dbunit.operation.AbstractOperation;
 
 /**
  * Faster replacement for DBUnit's {@code REFRESH} (update existing rows, insert missing ones).
@@ -35,13 +33,13 @@ import org.dbunit.operation.AbstractOperation;
  * DEFERRABLE INITIALLY DEFERRED} are therefore checked at the end of each batch.
  *
  * <p>Same inputs and rules as {@code REFRESH}: forward-only (streaming) datasets, keys taken from
- * the database, a table without a primary key is rejected. One difference: an attribute absent from
- * a row means {@code NULL} (Flat XML does not write nulls), so it overwrites the stored value;
- * {@code REFRESH} would leave it unchanged. Tables with columns of a type that is unsafe to bind in
- * an upsert (LOBs, engine-specific types), or that the engine cannot upsert safely (see {@link
- * #canUpsert}), are applied with DBUnit's own {@code REFRESH}.
+ * the database, a table without a primary key is rejected. An attribute absent from a row means
+ * {@code NULL} (Flat XML does not write nulls) and overwrites the stored value, as {@code REFRESH}
+ * does. Tables with columns of a type that is unsafe to bind in an upsert (LOBs, engine-specific
+ * types), or that the engine cannot upsert safely (see {@link #canUpsert}), are applied with
+ * DBUnit's own {@code REFRESH}.
  */
-public abstract class BatchedUpsertOperation extends AbstractOperation {
+public abstract class BatchedUpsertOperation extends TableOperation {
 
   public static final int BATCH_SIZE = 500;
 
@@ -67,16 +65,7 @@ public abstract class BatchedUpsertOperation extends AbstractOperation {
           Types.BOOLEAN);
 
   @Override
-  public void execute(IDatabaseConnection connection, IDataSet dataSet)
-      throws DatabaseUnitException, SQLException {
-    IDataSet database = connection.createDataSet();
-    ITableIterator tables = dataSet.iterator();
-    while (tables.next()) {
-      mergeTable(connection, database, tables.getTable());
-    }
-  }
-
-  private void mergeTable(IDatabaseConnection connection, IDataSet database, ITable table)
+  public void apply(IDatabaseConnection connection, IDataSet database, ITable table)
       throws DatabaseUnitException, SQLException {
     ITableMetaData fileMeta = table.getTableMetaData();
     String tableName = fileMeta.getTableName();

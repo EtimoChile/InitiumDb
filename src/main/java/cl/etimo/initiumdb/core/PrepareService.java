@@ -1,12 +1,16 @@
 package cl.etimo.initiumdb.core;
 
 import cl.etimo.initiumdb.core.CaseConfig.DatabaseStep;
+import cl.etimo.initiumdb.core.QueriesConfig.TableQuery;
 import cl.etimo.initiumdb.core.SqlScript.Guard;
 import cl.etimo.initiumdb.core.SqlScript.Statement;
 import cl.etimo.initiumdb.db.BatchedUpsertOperation;
 import cl.etimo.initiumdb.db.DatabaseEngine;
+import cl.etimo.initiumdb.db.DatasetOperation;
+import cl.etimo.initiumdb.db.DatasetOperation.KeyedTable;
 import cl.etimo.initiumdb.db.DbUnitRefreshOperation;
 import cl.etimo.initiumdb.db.Engines;
+import cl.etimo.initiumdb.db.TableOperation;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -15,7 +19,10 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.dbunit.DatabaseUnitException;
 import org.dbunit.database.IDatabaseConnection;
 import org.dbunit.dataset.DataSetException;
@@ -29,8 +36,9 @@ import org.dbunit.operation.DatabaseOperation;
 import org.xml.sax.InputSource;
 
 /**
- * Implements {@code idb-prepare}: per step, the optional {@code <ALIAS>.pre.sql} hook, DBUnit
- * {@code REFRESH} of the dataset in its declared table order, then the optional {@code
+ * Implements {@code idb-prepare}: per step, the optional {@code <ALIAS>.pre.sql} hook, the dataset
+ * applied in its declared table order (an upsert or DBUnit {@code REFRESH} per table, or the
+ * ordered merge for tables with {@code key} or {@code delete}, DEC-027), then the optional {@code
  * <ALIAS>.post.sql} hook.
  *
  * <p>SQL hooks run in autocommit, exactly as written. The dataset is committed in batches: after
@@ -92,10 +100,12 @@ public final class PrepareService {
               + caseConfig.databases().size();
       try {
         long start = System.nanoTime();
-        prepareStep(step, environment, resolver, out, mode);
+        CaptureService.Stats stats = prepareStep(step, environment, resolver, out, mode);
         out.println(
             label
-                + ": prepared from "
+                + ": prepared "
+                + stats
+                + " from "
                 + step.dataset()
                 + " in "
                 + seconds(System.nanoTime() - start));
@@ -108,7 +118,7 @@ public final class PrepareService {
     }
   }
 
-  private static void prepareStep(
+  private static CaptureService.Stats prepareStep(
       DatabaseStep step,
       EnvironmentConfig environment,
       ConnectionResolver resolver,
@@ -119,10 +129,40 @@ public final class PrepareService {
     requireFile(step.dataset(), "Dataset");
     List<Statement> pre = script(step.preSql());
     List<Statement> post = script(step.postSql());
-    String schema =
-        Files.isRegularFile(step.queries()) ? QueriesConfig.load(step.queries()).schema() : null;
-    ProgressProducer progress = progressProducer(step.dataset(), out);
+    QueriesConfig queries =
+        Files.isRegularFile(step.queries()) ? QueriesConfig.load(step.queries()) : null;
+    String schema = queries == null ? null : queries.schema();
+    List<KeyedTable> keyed = new ArrayList<>();
+    if (queries != null) {
+      for (TableQuery table : queries.tables()) {
+        if (table.keyed()) {
+          keyed.add(
+              new KeyedTable(
+                  table.name(), table.where(), table.key(), table.delete(), table.hint()));
+        }
+      }
+    }
+    DatasetColumns.Structure structure = DatasetColumns.scan(step.dataset());
+    ProgressProducer progress = progressProducer(step.dataset(), structure, out);
     IDataSet dataSet = new StreamingDataSet(progress);
+    // as the database names them: their references decide when extra rows go (DEC-027)
+    Set<String> caseTables = new HashSet<>();
+    for (String stored : structure.columns().getTableNames()) {
+      caseTables.add(structure.names().table(stored));
+    }
+    // the target of a table merged by key is read on a connection of its own, while the merge
+    // writes and commits on this one (DEC-027)
+    DatasetOperation.ReaderSource reader =
+        () -> {
+          Connection connection = resolver.resolve(environment.environment(), step.alias());
+          try {
+            engine.useSchema(connection, schema);
+          } catch (SQLException e) {
+            connection.close();
+            throw e;
+          }
+          return connection;
+        };
 
     try (Connection connection = resolver.resolve(environment.environment(), step.alias())) {
       connection.setAutoCommit(true);
@@ -130,18 +170,33 @@ public final class PrepareService {
       HookVariables variables = new HookVariables(engine);
       execute(connection, pre, variables, "pre hook", out);
       long start = System.nanoTime();
-      DatabaseOperation operation =
+      TableOperation refresh =
           mode == RefreshMode.DBUNIT ? new DbUnitRefreshOperation() : engine.refreshOperation();
-      refresh(connection, engine, schema, dataSet, operation);
+      DatasetOperation operation =
+          new DatasetOperation(
+              engine,
+              refresh,
+              keyed,
+              caseTables,
+              reader,
+              step.queries().getFileName().toString(),
+              out::println);
+      refresh(connection, engine, dataSet, operation);
+      // tables with 'key' or 'delete' are always merged, whatever --refresh says (DEC-027)
       out.println(
           "  dataset: "
               + progress.total()
               + " row(s) in "
               + seconds(System.nanoTime() - start)
               + " ("
-              + (operation instanceof BatchedUpsertOperation ? "optimized" : "dbunit")
+              + (refresh instanceof BatchedUpsertOperation ? "optimized" : "dbunit")
+              + (keyed.isEmpty()
+                  ? ""
+                  : "; merged by key: "
+                      + String.join(", ", keyed.stream().map(KeyedTable::name).toList()))
               + ")");
       execute(connection, post, variables, "post hook", out);
+      return new CaptureService.Stats(structure.columns().getTableNames().length, progress.total());
     }
   }
 
@@ -153,13 +208,9 @@ public final class PrepareService {
    * table in progress. The boundaries contain no user SQL, so no hook can interfere with them.
    */
   private static void refresh(
-      Connection connection,
-      DatabaseEngine engine,
-      String schema,
-      IDataSet dataSet,
-      DatabaseOperation operation)
+      Connection connection, DatabaseEngine engine, IDataSet dataSet, DatabaseOperation operation)
       throws SQLException, DatabaseUnitException {
-    IDatabaseConnection dbunit = DbUnitSession.open(connection, engine, schema);
+    IDatabaseConnection dbunit = DbUnitSession.open(connection, engine);
     connection.setAutoCommit(false);
     try {
       operation.execute(dbunit, dataSet);
@@ -177,11 +228,13 @@ public final class PrepareService {
    * the structure of the file (and fails here, before the pre hook, if the XML is malformed); the
    * second produces the rows against it. Progress is reported per table as its rows go by.
    */
-  private static ProgressProducer progressProducer(Path file, PrintStream out)
-      throws DataSetException {
-    IDataSet structure = DatasetColumns.scan(file);
+  private static ProgressProducer progressProducer(
+      Path file, DatasetColumns.Structure structure, PrintStream out) throws DataSetException {
     IDataSetProducer producer =
-        new FlatXmlProducer(new InputSource(file.toUri().toString()), structure);
+        new DecodingProducer(
+            new FlatXmlProducer(new InputSource(file.toUri().toString()), structure.columns()),
+            structure.names(),
+            structure.values());
     return new ProgressProducer(producer, out);
   }
 

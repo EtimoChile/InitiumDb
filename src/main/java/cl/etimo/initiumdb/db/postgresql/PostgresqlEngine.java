@@ -3,9 +3,14 @@ package cl.etimo.initiumdb.db.postgresql;
 import cl.etimo.initiumdb.core.InitiumDbException;
 import cl.etimo.initiumdb.db.DatabaseEngine;
 import cl.etimo.initiumdb.db.FloatingPointDataType;
+import cl.etimo.initiumdb.db.KeyOrder;
 import cl.etimo.initiumdb.db.LocalTimestampDataType;
+import cl.etimo.initiumdb.db.Reference;
+import cl.etimo.initiumdb.db.References;
 import cl.etimo.initiumdb.db.SqlIdentifiers;
 import cl.etimo.initiumdb.db.SqlLiterals;
+import cl.etimo.initiumdb.db.StoredTable;
+import cl.etimo.initiumdb.db.TableOperation;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -14,14 +19,15 @@ import java.sql.Statement;
 import java.sql.Types;
 import java.time.OffsetDateTime;
 import java.time.OffsetTime;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import org.dbunit.database.DatabaseConfig;
+import org.dbunit.dataset.Column;
 import org.dbunit.dataset.datatype.DataType;
 import org.dbunit.dataset.datatype.DataTypeException;
 import org.dbunit.ext.postgresql.PostgresqlDataTypeFactory;
-import org.dbunit.operation.DatabaseOperation;
 
 /** PostgreSQL profile. */
 public final class PostgresqlEngine implements DatabaseEngine {
@@ -39,8 +45,115 @@ public final class PostgresqlEngine implements DatabaseEngine {
   }
 
   @Override
-  public DatabaseOperation refreshOperation() {
+  public TableOperation refreshOperation() {
     return new PostgresqlUpsertOperation();
+  }
+
+  /**
+   * Text keys are ordered by the bytes of their UTF-8 encoding, whatever the database encoding and
+   * the column's collation; that is the order of Unicode code points (DEC-027). {@code char(n)}
+   * ignores trailing spaces, as PostgreSQL compares it; {@code uuid} sorts as its text. Time zone
+   * types are reported as plain timestamps and times by the driver, so they are told apart by name.
+   */
+  @Override
+  public KeyOrder keyOrder(Column column) {
+    String typeName = column.getSqlTypeName() == null ? "" : column.getSqlTypeName();
+    if (isTimestampTz(typeName) || "timetz".equalsIgnoreCase(typeName) || isBitString(typeName)) {
+      return null;
+    }
+    if ("uuid".equalsIgnoreCase(typeName)) {
+      return new KeyOrder("%s", (a, b) -> lower(a).compareTo(lower(b)));
+    }
+    return switch (column.getDataType().getSqlType()) {
+      case Types.VARCHAR ->
+          Set.of("varchar", "text").contains(typeName.toLowerCase(Locale.ROOT))
+              ? new KeyOrder("convert_to(%s, 'UTF8')", KeyOrder.CODE_POINTS)
+              : null;
+      case Types.CHAR ->
+          "bpchar".equalsIgnoreCase(typeName)
+              ? new KeyOrder("convert_to(%s, 'UTF8')", KeyOrder.TRAILING_SPACES_IGNORED)
+              : null;
+      default -> DatabaseEngine.super.keyOrder(column);
+    };
+  }
+
+  /**
+   * Text sorts by its collation. Where that collation already sorts by code point (libc {@code C}
+   * or {@code POSIX}, or the builtin provider), the plain column is used, so an index on it can
+   * serve the order; on a UTF8 database any other collation is replaced by {@code "C"}, which sorts
+   * by UTF-8 bytes; on other encodings the text is converted to UTF-8.
+   */
+  @Override
+  public String keyOrderExpression(Connection connection, String table, Column column)
+      throws SQLException {
+    String expression = keyOrder(column).expression();
+    if (!expression.startsWith("convert_to(")) {
+      return expression;
+    }
+    String sql =
+        "SELECT current_setting('server_encoding'),"
+            + " CASE WHEN a.attcollation = 100 THEN to_jsonb(d) ->> 'datlocprovider'"
+            + " ELSE to_jsonb(co) ->> 'collprovider' END,"
+            + " CASE WHEN a.attcollation = 100 THEN d.datcollate"
+            + " ELSE to_jsonb(co) ->> 'collcollate' END"
+            + " FROM pg_attribute a JOIN pg_collation co ON co.oid = a.attcollation"
+            + " JOIN pg_database d ON d.datname = current_database()"
+            + " WHERE a.attrelid = to_regclass(?) AND a.attname = ?";
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      statement.setString(1, SqlIdentifiers.quote(table));
+      statement.setString(2, column.getColumnName());
+      try (ResultSet rs = statement.executeQuery()) {
+        if (!rs.next() || !"UTF8".equals(rs.getString(1))) {
+          return expression;
+        }
+        String provider = rs.getString(2);
+        String collate = rs.getString(3);
+        boolean codePoint =
+            "b".equals(provider)
+                || (provider == null || "c".equals(provider))
+                    && ("C".equals(collate) || "POSIX".equals(collate));
+        return codePoint ? "%s" : "%s COLLATE \"C\"";
+      }
+    }
+  }
+
+  private static String lower(Object uuid) {
+    return uuid.toString().toLowerCase(Locale.ROOT);
+  }
+
+  /**
+   * The physical table and the {@code ctid}: the partitions of a partitioned table and the children
+   * of an inherited one are read through it, and each numbers its rows on its own.
+   */
+  @Override
+  public String locator() {
+    return "tableoid::text || '/' || ctid::text";
+  }
+
+  /** The {@code ctid} first, so that the database fetches the row by it (a TID scan). */
+  @Override
+  public String locatorMatches() {
+    return "ctid = CAST(? AS tid) AND tableoid = CAST(? AS oid)";
+  }
+
+  @Override
+  public int bindLocator(PreparedStatement statement, int index, String locator)
+      throws SQLException {
+    int slash = locator.indexOf('/');
+    statement.setString(index, locator.substring(slash + 1));
+    statement.setString(index + 1, locator.substring(0, slash));
+    return index + 2;
+  }
+
+  @Override
+  public String lobDiffers(String column) {
+    return column + " IS DISTINCT FROM ?";
+  }
+
+  /** An identity column {@code GENERATED ALWAYS} accepts the dataset's value only with it. */
+  @Override
+  public String insertOverride() {
+    return " OVERRIDING SYSTEM VALUE";
   }
 
   /**
@@ -197,6 +310,81 @@ public final class PostgresqlEngine implements DatabaseEngine {
 
   private static boolean isTimestampTz(String typeName) {
     return typeName != null && typeName.equalsIgnoreCase("timestamptz");
+  }
+
+  /**
+   * The table the {@code search_path} reaches (DEC-029): {@code to_regclass} resolves the quoted
+   * name as unqualified SQL does, through every schema of the path in order. Anything but a table
+   * or a partitioned table reaches no table.
+   */
+  @Override
+  public Optional<StoredTable> tableElsewhere(Connection connection, String name)
+      throws SQLException {
+    String sql =
+        "SELECT n.nspname, c.relname FROM pg_class c"
+            + " JOIN pg_namespace n ON n.oid = c.relnamespace"
+            + " WHERE c.oid = to_regclass(?) AND c.relkind IN ('r', 'p')";
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      statement.setString(1, SqlIdentifiers.quote(name));
+      try (ResultSet rs = statement.executeQuery()) {
+        return rs.next()
+            ? Optional.of(new StoredTable(rs.getString(1), rs.getString(2)))
+            : Optional.empty();
+      }
+    }
+  }
+
+  /**
+   * A foreign key is enforced on deletes by its internal delete trigger on the referenced table
+   * (for a partitioned table, on its partitions, under the constraints cloned from it). It counts
+   * when one of them fires in this session: {@code ALTER TABLE ... DISABLE TRIGGER ALL} disables
+   * them ({@code D}); {@code O} fires unless {@code session_replication_role} is {@code replica},
+   * {@code R} only then, {@code A} always. A key {@code NOT ENFORCED} has no trigger.
+   *
+   * <p>The keys read are those referencing the table or a partitioned table it is a partition of.
+   * Each is returned with the constraints cloned from it, each naming its own referencing table, so
+   * that a case naming a partition of the referencing table finds it.
+   */
+  @Override
+  public List<Reference> enforcedReferences(Connection connection, StoredTable table)
+      throws SQLException {
+    String sql =
+        "WITH RECURSIVE target (oid) AS ("
+            + " SELECT pc.oid FROM pg_class pc JOIN pg_namespace pn ON pn.oid = pc.relnamespace"
+            + " WHERE pn.nspname = ? AND pc.relname = ?),"
+            // the table and, for a partition, the partitioned tables above it
+            + " referenced (oid) AS ("
+            + " SELECT oid FROM target"
+            + " UNION SELECT a.relid FROM target CROSS JOIN LATERAL pg_partition_ancestors(target.oid) a),"
+            + " fk (root, oid) AS ("
+            + " SELECT con.oid, con.oid FROM pg_constraint con"
+            + " WHERE con.contype = 'f' AND con.conparentid = 0"
+            + " AND con.confrelid IN (SELECT oid FROM referenced)"
+            + " UNION ALL"
+            + " SELECT fk.root, d.oid FROM pg_constraint d JOIN fk ON d.conparentid = fk.oid),"
+            + " enforced AS ("
+            + " SELECT DISTINCT fk.root FROM fk JOIN pg_trigger t ON t.tgconstraint = fk.oid"
+            + " WHERE (t.tgtype & 8) <> 0"
+            + " AND (t.tgenabled = 'A'"
+            + " OR t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'"
+            + " OR t.tgenabled = 'R' AND current_setting('session_replication_role') = 'replica'))"
+            + " SELECT cn.nspname, cc.relname, con.conname, con.confdeltype, ca.attname, pa.attname"
+            // every constraint of the tree, so that a partition of the referencing table is named
+            + " FROM enforced e JOIN fk ON fk.root = e.root JOIN pg_constraint con ON con.oid = fk.oid"
+            + " JOIN pg_class cc ON cc.oid = con.conrelid"
+            + " JOIN pg_namespace cn ON cn.oid = cc.relnamespace"
+            + " CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY"
+            + " AS k (child, parent, n)"
+            + " JOIN pg_attribute ca ON ca.attrelid = con.conrelid AND ca.attnum = k.child"
+            + " JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = k.parent"
+            + " ORDER BY cn.nspname, cc.relname, con.conname, k.n";
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      statement.setString(1, table.schema());
+      statement.setString(2, table.name());
+      try (ResultSet rs = statement.executeQuery()) {
+        return References.read(rs, "c");
+      }
+    }
   }
 
   @Override
