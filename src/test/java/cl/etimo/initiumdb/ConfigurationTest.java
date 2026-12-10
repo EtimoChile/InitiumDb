@@ -172,6 +172,36 @@ class ConfigurationTest {
   }
 
   @Test
+  void anOldNameThatIsAlsoAVariableOfAnotherEnvironmentIsNotRejected() {
+    // Spec: README.md > Environment configuration (variables of other environments are ignored)
+    // Given: dev has alias QA_CRM, so IDB_QA_CRM_URL is both its old name and qa's URL of CRM
+    String database =
+        ":\n    engine: postgresql\n    jdbcUrl: \"" + fx.url + "\"\n    username: sa\n";
+    fx.writeEnvironment(
+        "version: 1\nenvironment: dev\ndatabases:\n  CRM" + database + "  QA_CRM" + database);
+    java.util.Map<String, String> env = new java.util.HashMap<>(fx.env);
+    env.put("IDB_QA_CRM_URL", "jdbc:nodriver://qa");
+    // When: there is no qa environment
+    CliRun withoutQa = CliRun.prepare(env, fx.home, fx.prepareArgs());
+    // Then
+    assertThat(withoutQa.exitCode()).isEqualTo(1);
+    assertThat(withoutQa.err()).contains("IDB_QA_CRM_URL is not read");
+
+    // When: the replacement is set, so the old name overrides nothing
+    java.util.Map<String, String> replaced = new java.util.HashMap<>(env);
+    replaced.put("IDB_DEV_QA_CRM_URL", fx.url);
+    CliRun withReplacement = CliRun.prepare(replaced, fx.home, fx.prepareArgs());
+    // Then
+    assertThat(withReplacement.exitCode()).as(withReplacement.err()).isZero();
+
+    // When: qa is an environment of the configuration directory
+    fx.write("../cfg/qa.yml", "version: 1\nenvironment: qa\ndatabases: {}\n");
+    CliRun withQa = CliRun.prepare(env, fx.home, fx.prepareArgs());
+    // Then
+    assertThat(withQa.exitCode()).as(withQa.err()).isZero();
+  }
+
+  @Test
   void theCredentialFieldIsRejected() {
     // Spec: README.md > Environment configuration (there is no credential field)
     // Given

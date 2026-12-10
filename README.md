@@ -392,7 +392,7 @@ IDB_DEV_CRM_USER=tdm_user IDB_DEV_CRM_PASSWORD=... \
 idb-prepare --case testdata/regression --environment dev
 ```
 
-Earlier versions used names without the environment (`IDB_<ALIAS>_URL`, `IDB_CREDENTIAL_<NAME>`) and a database could name its secret in a `credential` field. A command fails, naming the replacement, when one of those variables is set for an alias it uses, and also when the environment file still has `credential`.
+Earlier versions used names without the environment (`IDB_<ALIAS>_URL`, `IDB_CREDENTIAL_<NAME>`) and a database could name its secret in a `credential` field. A command fails, naming the replacement, when one of those variables is set for an alias it uses, and also when the environment file still has `credential`. One case is ambiguous: with an alias `QA_CRM` in `dev`, `IDB_QA_CRM_URL` is also the URL of alias `CRM` in `qa`. It is then ignored if `IDB_DEV_QA_CRM_URL` is set or there is a `qa.yml` in the configuration directory.
 
 
 **Environment portability.** A case captured in one environment (DEV) is applied to others (QA, CI) by these rules:

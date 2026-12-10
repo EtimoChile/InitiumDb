@@ -65,7 +65,7 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
       Names.require(alias, "database alias", "the case file");
       raw.computeIfAbsent(alias, k -> new LinkedHashMap<>());
     }
-    rejectRetiredVariables(expectedEnvironment, raw.keySet(), env);
+    rejectRetiredVariables(file, expectedEnvironment, raw.keySet(), env);
     Map<String, DatabaseSettings> result = new LinkedHashMap<>();
     for (Map.Entry<String, Map<String, String>> entry : raw.entrySet()) {
       String alias = entry.getKey();
@@ -89,13 +89,22 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
    * an override would send the command to the database of the file instead, without a word.
    */
   private static void rejectRetiredVariables(
-      String environment, Collection<String> aliases, Map<String, String> env) {
+      Path file, String environment, Collection<String> aliases, Map<String, String> env) {
     Map<String, String> retired = new LinkedHashMap<>();
     Set<String> current = new HashSet<>();
     for (String alias : aliases) {
+      String other = environmentPrefix(environment, alias);
       for (String field : FIELDS) {
-        retired.put("IDB_" + alias + "_" + field, variableName(environment, alias, field));
-        current.add(variableName(environment, alias, field));
+        String name = "IDB_" + alias + "_" + field;
+        String replacement = variableName(environment, alias, field);
+        current.add(replacement);
+        // Such a name is also a variable of that environment. It is let through when it clearly
+        // overrides nothing here.
+        if (other == null
+            || !(env.containsKey(replacement)
+                || Files.exists(file.resolveSibling(other + ".yml")))) {
+          retired.put(name, replacement);
+        }
       }
       retired.put("IDB_CREDENTIAL_" + alias, variableName(environment, alias, "PASSWORD"));
       current.add(variableName(environment, alias, "PASSWORD"));
@@ -107,6 +116,23 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
             throw new InitiumDbException(name + " is not read: use " + replacement + " instead.");
           }
         });
+  }
+
+  /**
+   * The other environment named by the start of an alias, as {@code qa} in {@code QA_CRM}, or
+   * {@code null}: {@code IDB_QA_CRM_URL} is then also the variable of alias {@code CRM} in {@code
+   * qa}.
+   */
+  private static String environmentPrefix(String environment, String alias) {
+    int cut = alias.indexOf('_');
+    if (cut < 1 || cut == alias.length() - 1) {
+      return null;
+    }
+    String prefix = alias.substring(0, cut);
+    String other = prefix.toLowerCase(Locale.ROOT);
+    return prefix.equals(prefix.toUpperCase(Locale.ROOT)) && !other.equals(environment)
+        ? other
+        : null;
   }
 
   private static DatabaseSettings settings(
