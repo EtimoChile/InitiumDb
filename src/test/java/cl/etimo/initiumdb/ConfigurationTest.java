@@ -179,7 +179,11 @@ class ConfigurationTest {
         ":\n    engine: postgresql\n    jdbcUrl: \"" + fx.url + "\"\n    username: sa\n";
     fx.writeEnvironment(
         "version: 1\nenvironment: dev\ndatabases:\n  CRM" + database + "  QA_CRM" + database);
+    fx.writeCase("version: 1\ndatabases:\n  - alias: QA_CRM\n");
+    fx.write("QA_CRM.queries.yml", "tables:\n  - name: CUSTOMER\n");
+    fx.write("QA_CRM.dataset.xml", fx.read("CRM.dataset.xml"));
     java.util.Map<String, String> env = new java.util.HashMap<>(fx.env);
+    env.put("IDB_DEV_QA_CRM_PASSWORD", Fixture.PASSWORD);
     env.put("IDB_QA_CRM_URL", "jdbc:nodriver://qa");
     // When: there is no qa environment
     CliRun withoutQa = CliRun.prepare(env, fx.home, fx.prepareArgs());
@@ -207,6 +211,22 @@ class ConfigurationTest {
     CliRun withQa = CliRun.prepare(env, fx.home, fx.prepareArgs());
     // Then
     assertThat(withQa.exitCode()).as(withQa.err()).isZero();
+  }
+
+  @Test
+  void oldNamesOfAliasesTheCaseDoesNotUseAreNotChecked() {
+    // Spec: README.md > Environment configuration (old names fail for the aliases a command uses)
+    // Given: the environment file also defines BILLING, which the case does not use
+    String database =
+        ":\n    engine: postgresql\n    jdbcUrl: \"" + fx.url + "\"\n    username: sa\n";
+    fx.writeEnvironment(
+        "version: 1\nenvironment: dev\ndatabases:\n  CRM" + database + "  BILLING" + database);
+    java.util.Map<String, String> env = new java.util.HashMap<>(fx.env);
+    env.put("IDB_BILLING_URL", "jdbc:nodriver://old");
+    // When
+    CliRun run = CliRun.prepare(env, fx.home, fx.prepareArgs());
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
   }
 
   @Test

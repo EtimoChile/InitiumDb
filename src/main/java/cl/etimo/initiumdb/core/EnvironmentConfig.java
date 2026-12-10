@@ -65,7 +65,7 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
       Names.require(alias, "database alias", "the case file");
       raw.computeIfAbsent(alias, k -> new LinkedHashMap<>());
     }
-    rejectRetiredVariables(file, expectedEnvironment, raw.keySet(), env);
+    rejectRetiredVariables(file, expectedEnvironment, aliases, raw.keySet(), env);
     Map<String, DatabaseSettings> result = new LinkedHashMap<>();
     for (Map.Entry<String, Map<String, String>> entry : raw.entrySet()) {
       String alias = entry.getKey();
@@ -95,15 +95,24 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
    * an override would send the command to the database of the file instead, without a word.
    */
   private static void rejectRetiredVariables(
-      Path file, String environment, Collection<String> aliases, Map<String, String> env) {
+      Path file,
+      String environment,
+      Collection<String> used,
+      Collection<String> defined,
+      Map<String, String> env) {
     Map<String, String> retired = new LinkedHashMap<>();
     Set<String> current = new HashSet<>();
-    for (String alias : aliases) {
+    for (String alias : defined) {
+      for (String field : FIELDS) {
+        current.add(variableName(environment, alias, field));
+      }
+      current.add(variableName(environment, alias, "PASSWORD"));
+    }
+    for (String alias : used) {
       String other = environmentPrefix(environment, alias);
       for (String field : FIELDS) {
         String name = "IDB_" + alias + "_" + field;
         String replacement = variableName(environment, alias, field);
-        current.add(replacement);
         // Such a name is also a variable of that environment. It is let through when it clearly
         // overrides nothing here.
         if (other == null
@@ -112,7 +121,6 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
         }
       }
       retired.put("IDB_CREDENTIAL_" + alias, variableName(environment, alias, "PASSWORD"));
-      current.add(variableName(environment, alias, "PASSWORD"));
     }
     retired.forEach(
         (name, replacement) -> {
