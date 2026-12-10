@@ -6,37 +6,38 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Environment configuration: maps case aliases to physical databases. Holds no passwords. Aliases
- * follow {@link Names}. Each field can also come from {@code IDB_<ALIAS>_ENGINE}, {@code
- * IDB_<ALIAS>_URL} and {@code IDB_<ALIAS>_USER} environment variables, which win over the file.
+ * follow {@link Names}. Each field can also come from the {@code IDB_<ENV>_<ALIAS>_ENGINE}, {@code
+ * IDB_<ENV>_<ALIAS>_URL} and {@code IDB_<ENV>_<ALIAS>_USER} environment variables, which win over
+ * the file; {@code <ENV>} is the environment name in upper case.
  */
 public record EnvironmentConfig(String environment, Map<String, DatabaseSettings> databases) {
 
-  /**
-   * Connection settings of one alias. {@code credential} names a secret (default: the alias), it is
-   * not a password.
-   */
-  public record DatabaseSettings(
-      String engine, String jdbcUrl, String username, String credential) {
+  /** Connection settings of one alias. The password is not one of them: a provider gives it. */
+  public record DatabaseSettings(String engine, String jdbcUrl, String username) {
 
-    /** Omits the JDBC URL so it never reaches logs. */
+    /** Omits the JDBC URL and the user so they never reach logs. */
     @Override
     public String toString() {
-      return "DatabaseSettings[engine=" + engine + ", credential=" + credential + "]";
+      return "DatabaseSettings[engine=" + engine + "]";
     }
   }
 
   private static final String[] FIELDS = {"ENGINE", "URL", "USER"};
 
   /**
-   * Name of the environment variable holding a field ({@code ENGINE}, {@code URL}, {@code USER}).
+   * Name of the variable holding a field of an alias: {@code ENGINE}, {@code URL}, {@code USER} or
+   * {@code PASSWORD}.
    */
-  public static String variableName(String alias, String field) {
-    return "IDB_" + alias + "_" + field;
+  public static String variableName(String environment, String alias, String field) {
+    return "IDB_" + environment.toUpperCase(Locale.ROOT) + "_" + alias + "_" + field;
   }
 
   /** Returns the settings of an alias or fails naming the alias and environment. */
@@ -51,7 +52,7 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
 
   /**
    * Loads the environment: {@code file} (optional when every alias in {@code aliases} is fully
-   * defined by environment variables) overlaid with the {@code IDB_<ALIAS>_*} variables.
+   * defined by environment variables) overlaid with the {@code IDB_<ENV>_<ALIAS>_*} variables.
    */
   public static EnvironmentConfig load(
       Path file, String expectedEnvironment, Collection<String> aliases, Map<String, String> env) {
@@ -64,17 +65,18 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
       Names.require(alias, "database alias", "the case file");
       raw.computeIfAbsent(alias, k -> new LinkedHashMap<>());
     }
+    rejectRetiredVariables(expectedEnvironment, raw.keySet(), env);
     Map<String, DatabaseSettings> result = new LinkedHashMap<>();
     for (Map.Entry<String, Map<String, String>> entry : raw.entrySet()) {
       String alias = entry.getKey();
       Map<String, String> fields = entry.getValue();
       for (String field : FIELDS) {
-        String value = env.get(variableName(alias, field));
+        String value = env.get(variableName(expectedEnvironment, alias, field));
         if (value != null && !value.isBlank()) {
           fields.put(field, value);
         }
       }
-      result.put(alias, settings(alias, fields, file, fileExists));
+      result.put(alias, settings(expectedEnvironment, alias, fields, file, fileExists));
     }
     if (result.isEmpty()) {
       throw new InitiumDbException("Environment file not found: " + file);
@@ -82,8 +84,33 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
     return new EnvironmentConfig(expectedEnvironment, Map.copyOf(result));
   }
 
+  /**
+   * Fails on the variables read before the environment was part of their names (DEC-030). Ignoring
+   * an override would send the command to the database of the file instead, without a word.
+   */
+  private static void rejectRetiredVariables(
+      String environment, Collection<String> aliases, Map<String, String> env) {
+    Map<String, String> retired = new LinkedHashMap<>();
+    Set<String> current = new HashSet<>();
+    for (String alias : aliases) {
+      for (String field : FIELDS) {
+        retired.put("IDB_" + alias + "_" + field, variableName(environment, alias, field));
+        current.add(variableName(environment, alias, field));
+      }
+      retired.put("IDB_CREDENTIAL_" + alias, variableName(environment, alias, "PASSWORD"));
+      current.add(variableName(environment, alias, "PASSWORD"));
+    }
+    retired.forEach(
+        (name, replacement) -> {
+          // With aliases such as CRM and DEV_CRM an old name can also be a current one.
+          if (env.containsKey(name) && !current.contains(name)) {
+            throw new InitiumDbException(name + " is not read: use " + replacement + " instead.");
+          }
+        });
+  }
+
   private static DatabaseSettings settings(
-      String alias, Map<String, String> fields, Path file, boolean fileExists) {
+      String environment, String alias, Map<String, String> fields, Path file, boolean fileExists) {
     for (String field : FIELDS) {
       if (!fields.containsKey(field)) {
         throw new InitiumDbException(
@@ -93,19 +120,18 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
                     + "' is not fully defined: set it in "
                     + file
                     + " or set "
-                    + variableName(alias, field)
+                    + variableName(environment, alias, field)
                     + "."
                 : "Environment file not found: "
                     + file
                     + " (alternatively set "
-                    + variableName(alias, field)
+                    + variableName(environment, alias, field)
                     + ").");
       }
     }
     String engine = fields.get("ENGINE");
     Engines.named(engine);
-    return new DatabaseSettings(
-        engine, fields.get("URL"), fields.get("USER"), fields.getOrDefault("CREDENTIAL", alias));
+    return new DatabaseSettings(engine, fields.get("URL"), fields.get("USER"));
   }
 
   private static void readFile(
@@ -135,10 +161,14 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
       put(fields, "ENGINE", YamlFiles.optionalText(node, "engine", file));
       put(fields, "URL", YamlFiles.optionalText(node, "jdbcUrl", file));
       put(fields, "USER", YamlFiles.optionalText(node, "username", file));
-      String credential = YamlFiles.optionalText(node, "credential", file);
-      if (credential != null) {
-        Names.require(credential, "credential name", file.toString());
-        fields.put("CREDENTIAL", credential);
+      // Ignoring it would look the password up under another name than the file asks for.
+      if (node.has("credential")) {
+        throw new InitiumDbException(
+            "'credential' of database '"
+                + entry.getKey()
+                + "' in "
+                + file
+                + " is not supported: remove it; the password is looked up by the alias.");
       }
       raw.put(entry.getKey(), fields);
     }

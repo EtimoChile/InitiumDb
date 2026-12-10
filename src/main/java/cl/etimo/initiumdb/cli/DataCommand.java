@@ -3,7 +3,7 @@ package cl.etimo.initiumdb.cli;
 import cl.etimo.initiumdb.core.CaseConfig;
 import cl.etimo.initiumdb.core.ConfigLayout;
 import cl.etimo.initiumdb.core.ConnectionResolver;
-import cl.etimo.initiumdb.core.DefaultCredentialProvider;
+import cl.etimo.initiumdb.core.DefaultPasswordProvider;
 import cl.etimo.initiumdb.core.EnvironmentConfig;
 import cl.etimo.initiumdb.core.InitiumDbException;
 import cl.etimo.initiumdb.core.JdbcConnectionResolver;
@@ -69,7 +69,7 @@ final class DataCommand {
       ConnectionResolver resolver =
           new JdbcConnectionResolver(
               environment,
-              new DefaultCredentialProvider(
+              new DefaultPasswordProvider(
                   env,
                   layout.secretsFile(),
                   () -> MasterKey.load(env, homeDir),

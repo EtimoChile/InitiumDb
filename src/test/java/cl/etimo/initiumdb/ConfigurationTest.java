@@ -2,7 +2,9 @@ package cl.etimo.initiumdb;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
 import java.nio.file.Path;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -12,6 +14,11 @@ class ConfigurationTest {
 
   @TempDir Path tmp;
   Fixture fx;
+
+  @AfterEach
+  void renameTheCaseBeforeCleanup() throws IOException {
+    Fixture.renameBeforeCleanup(tmp.resolve("project"));
+  }
 
   @BeforeEach
   void setUp() {
@@ -73,7 +80,7 @@ class ConfigurationTest {
     // Given
     fx.writeEnvironment(
         "version: 1\nenvironment: qa\ndatabases:\n  CRM:\n    engine: postgresql\n"
-            + "    jdbcUrl: \"x\"\n    username: u\n    credential: C\n");
+            + "    jdbcUrl: \"x\"\n    username: u\n");
     // When
     CliRun run = fx.prepare();
     // Then
@@ -87,7 +94,7 @@ class ConfigurationTest {
     // Given
     fx.writeEnvironment(
         "version: 1\nenvironment: dev\ndatabases:\n  CRM:\n    engine: mysql\n"
-            + "    jdbcUrl: \"x\"\n    username: u\n    credential: C\n");
+            + "    jdbcUrl: \"x\"\n    username: u\n");
     // When
     CliRun run = fx.prepare();
     // Then
@@ -111,22 +118,96 @@ class ConfigurationTest {
   }
 
   @Test
-  void credentialDefaultsToTheAlias() {
-    // Spec: README.md > Environment configuration (credential optional, default the alias)
-    // Given: no credential field; the password comes from IDB_CREDENTIAL_CRM
-    fx.writeEnvironment(
-        "version: 1\nenvironment: dev\ndatabases:\n  CRM:\n    engine: postgresql\n"
-            + "    jdbcUrl: \""
-            + fx.url
-            + "\"\n    username: sa\n");
+  void thePasswordOfAnAliasIsReadFromItsVariableOrFromTheSecretsFileUnderTheAlias() {
+    // Spec: README.md > Environment configuration (the password is looked up by environment, alias)
+    // Given: no password variable, and the secrets file keyed by alias
+    fx.write("../cfg/dev.secrets.json", "{\"CRM\": \"" + Fixture.PASSWORD + "\"}");
     // When
-    CliRun run = fx.prepare();
+    CliRun run = CliRun.prepare(java.util.Map.of(), fx.home, fx.prepareArgs());
     // Then
     assertThat(run.exitCode()).as(run.err()).isZero();
   }
 
   @Test
-  void aliasesAndCredentialNamesMustBeUpperCaseInEveryFileThatDeclaresThem() throws Exception {
+  void variablesOfAnotherEnvironmentAreIgnored() {
+    // Spec: README.md > Environment configuration (variables name their environment)
+    // Given: qa variables that would break the dev connection if they were read
+    java.util.Map<String, String> env =
+        java.util.Map.of(
+            "IDB_DEV_CRM_PASSWORD",
+            Fixture.PASSWORD,
+            "IDB_QA_CRM_PASSWORD",
+            "wrong",
+            "IDB_QA_CRM_URL",
+            "jdbc:nodriver://qa",
+            "IDB_QA_CRM_USER",
+            "wrong");
+    // When
+    CliRun run = CliRun.prepare(env, fx.home, fx.prepareArgs());
+    // Then
+    assertThat(run.exitCode()).as(run.err()).isZero();
+  }
+
+  @Test
+  void variablesWithoutTheEnvironmentInTheirNameFailNamingTheReplacement() {
+    // Spec: README.md > Environment configuration (retired variable names are rejected)
+    for (String[] retired :
+        new String[][] {
+          {"IDB_CRM_ENGINE", "IDB_DEV_CRM_ENGINE"},
+          {"IDB_CRM_URL", "IDB_DEV_CRM_URL"},
+          {"IDB_CRM_USER", "IDB_DEV_CRM_USER"},
+          {"IDB_CREDENTIAL_CRM", "IDB_DEV_CRM_PASSWORD"},
+        }) {
+      // Given
+      java.util.Map<String, String> env = new java.util.HashMap<>(fx.env);
+      env.put(retired[0], "retired-value");
+      // When
+      CliRun run = CliRun.prepare(env, fx.home, fx.prepareArgs());
+      // Then
+      assertThat(run.exitCode()).as(retired[0]).isEqualTo(1);
+      assertThat(run.err())
+          .contains(retired[0] + " is not read: use " + retired[1])
+          .doesNotContain("retired-value");
+    }
+  }
+
+  @Test
+  void theCredentialFieldIsRejected() {
+    // Spec: README.md > Environment configuration (there is no credential field)
+    // Given
+    fx.writeEnvironment(
+        "version: 1\nenvironment: dev\ndatabases:\n  CRM:\n    engine: postgresql\n"
+            + "    jdbcUrl: x\n    username: u\n    credential: CRM\n");
+    // When
+    CliRun run = fx.prepare();
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err()).contains("'credential' of database 'CRM'").contains("not supported");
+  }
+
+  @Test
+  void environmentNamesAreLowerCaseLettersAndDigits() {
+    // Spec: README.md > Initialization (environment names)
+    for (String name : new String[] {"DEV", "qa_cl", "qa-cl", "1qa"}) {
+      // When
+      CliRun run =
+          CliRun.prepare(
+              fx.env,
+              fx.home,
+              "--case",
+              fx.casePath().toString(),
+              "--environment",
+              name,
+              "--config-dir",
+              fx.configDir.toString());
+      // Then
+      assertThat(run.exitCode()).as(name).isEqualTo(1);
+      assertThat(run.err()).as(name).contains("Invalid environment name");
+    }
+  }
+
+  @Test
+  void aliasesMustBeUpperCaseInEveryFileThatDeclaresThem() throws Exception {
     // Spec: README.md > Environment configuration (names: upper case, digits, '_')
     // Given/When/Then: environment file
     fx.writeEnvironment(
@@ -139,12 +220,6 @@ class ConfigurationTest {
             + "    jdbcUrl: x\n    username: u\n");
     fx.writeCase("version: 1\ndatabases:\n  - alias: crm\n");
     assertThat(fx.capture().err()).contains("Invalid database alias 'crm'");
-    // credential field
-    fx.writeCase("version: 1\ndatabases:\n  - alias: CRM\n");
-    fx.writeEnvironment(
-        "version: 1\nenvironment: dev\ndatabases:\n  CRM:\n    engine: postgresql\n"
-            + "    jdbcUrl: x\n    username: u\n    credential: crm\n");
-    assertThat(fx.prepare().err()).contains("Invalid credential name 'crm'");
   }
 
   @Test
@@ -163,18 +238,18 @@ class ConfigurationTest {
 
   @Test
   void aDatabaseCanBeDefinedOnlyByEnvironmentVariablesWithoutAnEnvironmentFile() throws Exception {
-    // Spec: README.md > Environment configuration (IDB_<ALIAS>_ENGINE/URL/USER)
+    // Spec: README.md > Environment configuration (IDB_<ENV>_<ALIAS>_ENGINE/URL/USER)
     // Given: no environment file at all
     java.nio.file.Files.delete(fx.configDir.resolve("dev.yml"));
     java.util.Map<String, String> env =
         java.util.Map.of(
-            "IDB_CREDENTIAL_CRM",
+            "IDB_DEV_CRM_PASSWORD",
             Fixture.PASSWORD,
-            "IDB_CRM_ENGINE",
+            "IDB_DEV_CRM_ENGINE",
             "postgresql",
-            "IDB_CRM_URL",
+            "IDB_DEV_CRM_URL",
             fx.url,
-            "IDB_CRM_USER",
+            "IDB_DEV_CRM_USER",
             "sa");
     // When
     CliRun run = CliRun.prepare(env, fx.home, fx.prepareArgs());
@@ -192,7 +267,7 @@ class ConfigurationTest {
             + fx.url
             + "\"\n    username: wrong\n");
     java.util.Map<String, String> env =
-        java.util.Map.of("IDB_CREDENTIAL_CRM", Fixture.PASSWORD, "IDB_CRM_USER", "sa");
+        java.util.Map.of("IDB_DEV_CRM_PASSWORD", Fixture.PASSWORD, "IDB_DEV_CRM_USER", "sa");
     // When
     CliRun run = CliRun.prepare(env, fx.home, fx.prepareArgs());
     // Then
@@ -205,11 +280,11 @@ class ConfigurationTest {
     // Given
     java.nio.file.Files.delete(fx.configDir.resolve("dev.yml"));
     java.util.Map<String, String> env =
-        java.util.Map.of("IDB_CRM_ENGINE", "postgresql", "IDB_CRM_USER", "sa");
+        java.util.Map.of("IDB_DEV_CRM_ENGINE", "postgresql", "IDB_DEV_CRM_USER", "sa");
     // When
     CliRun run = CliRun.prepare(env, fx.home, fx.prepareArgs());
     // Then
     assertThat(run.exitCode()).isEqualTo(1);
-    assertThat(run.err()).contains("IDB_CRM_URL");
+    assertThat(run.err()).contains("IDB_DEV_CRM_URL");
   }
 }

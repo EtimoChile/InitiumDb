@@ -3,10 +3,9 @@ package cl.etimo.initiumdb.core;
 import java.util.regex.Pattern;
 
 /**
- * Rule for logical names (database aliases and credential names): upper-case letters, digits and
- * {@code _}, starting with a letter. The rule keeps lookups exact and makes the matching
- * environment variable names ({@code IDB_<ALIAS>_URL}, {@code IDB_CREDENTIAL_<NAME>}) the name
- * itself, so no two names can collide.
+ * Rule for database aliases: upper-case letters, digits and {@code _}, starting with a letter. The
+ * rule keeps lookups exact and lets the alias appear as is in environment variable names ({@code
+ * IDB_<ENV>_<ALIAS>_URL}).
  */
 public final class Names {
 
