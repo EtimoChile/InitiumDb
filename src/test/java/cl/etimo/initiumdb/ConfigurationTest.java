@@ -214,6 +214,21 @@ class ConfigurationTest {
   }
 
   @Test
+  void anOldNameThatCannotBelongToAnotherEnvironmentIsRejected() {
+    // Spec: README.md > Environment configuration (only a real variable of qa is ambiguous)
+    // Given: 2024 is not an alias, so IDB_QA_2024_URL is not a variable of qa
+    fx.writeCase("version: 1\ndatabases:\n  - alias: QA_2024\n");
+    fx.write("../cfg/qa.yml", "version: 1\nenvironment: qa\ndatabases: {}\n");
+    java.util.Map<String, String> env = new java.util.HashMap<>(fx.env);
+    env.put("IDB_QA_2024_URL", "jdbc:nodriver://old");
+    // When
+    CliRun run = CliRun.prepare(env, fx.home, fx.prepareArgs());
+    // Then
+    assertThat(run.exitCode()).isEqualTo(1);
+    assertThat(run.err()).contains("IDB_QA_2024_URL is not read");
+  }
+
+  @Test
   void oldNamesOfAliasesTheCaseDoesNotUseAreNotChecked() {
     // Spec: README.md > Environment configuration (old names fail for the aliases a command uses)
     // Given: the environment file also defines BILLING, which the case does not use

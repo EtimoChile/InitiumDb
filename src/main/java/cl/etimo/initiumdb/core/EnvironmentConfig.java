@@ -138,14 +138,12 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
    */
   private static String environmentPrefix(String environment, String alias) {
     int cut = alias.indexOf('_');
-    if (cut < 1 || cut == alias.length() - 1) {
+    // Without a valid alias after the prefix it cannot be a variable of another environment.
+    if (cut < 0 || !Names.isValid(alias.substring(cut + 1))) {
       return null;
     }
-    String prefix = alias.substring(0, cut);
-    String other = prefix.toLowerCase(Locale.ROOT);
-    return prefix.equals(prefix.toUpperCase(Locale.ROOT)) && !other.equals(environment)
-        ? other
-        : null;
+    String other = alias.substring(0, cut).toLowerCase(Locale.ROOT);
+    return other.equals(environment) ? null : other;
   }
 
   private static DatabaseSettings settings(
