@@ -71,9 +71,9 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
       String alias = entry.getKey();
       Map<String, String> fields = entry.getValue();
       for (String field : FIELDS) {
-        String value = env.get(variableName(expectedEnvironment, alias, field));
-        if (value != null && !value.isBlank()) {
-          fields.put(field, value);
+        String name = variableName(expectedEnvironment, alias, field);
+        if (isSet(env, name)) {
+          fields.put(field, env.get(name));
         }
       }
       result.put(alias, settings(expectedEnvironment, alias, fields, file, fileExists));
@@ -82,6 +82,12 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
       throw new InitiumDbException("Environment file not found: " + file);
     }
     return new EnvironmentConfig(expectedEnvironment, Map.copyOf(result));
+  }
+
+  /** A blank variable overrides nothing. */
+  private static boolean isSet(Map<String, String> env, String name) {
+    String value = env.get(name);
+    return value != null && !value.isBlank();
   }
 
   /**
@@ -101,8 +107,7 @@ public record EnvironmentConfig(String environment, Map<String, DatabaseSettings
         // Such a name is also a variable of that environment. It is let through when it clearly
         // overrides nothing here.
         if (other == null
-            || !(env.containsKey(replacement)
-                || Files.exists(file.resolveSibling(other + ".yml")))) {
+            || !(isSet(env, replacement) || Files.exists(file.resolveSibling(other + ".yml")))) {
           retired.put(name, replacement);
         }
       }

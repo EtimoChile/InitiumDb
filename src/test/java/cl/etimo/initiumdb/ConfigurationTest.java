@@ -187,6 +187,14 @@ class ConfigurationTest {
     assertThat(withoutQa.exitCode()).isEqualTo(1);
     assertThat(withoutQa.err()).contains("IDB_QA_CRM_URL is not read");
 
+    // When: the replacement is blank, so it does not take over the old override
+    java.util.Map<String, String> blank = new java.util.HashMap<>(env);
+    blank.put("IDB_DEV_QA_CRM_URL", " ");
+    CliRun withBlank = CliRun.prepare(blank, fx.home, fx.prepareArgs());
+    // Then
+    assertThat(withBlank.exitCode()).isEqualTo(1);
+    assertThat(withBlank.err()).contains("IDB_QA_CRM_URL is not read");
+
     // When: the replacement is set, so the old name overrides nothing
     java.util.Map<String, String> replaced = new java.util.HashMap<>(env);
     replaced.put("IDB_DEV_QA_CRM_URL", fx.url);
