@@ -9,17 +9,18 @@ import java.sql.SQLException;
 public final class JdbcConnectionResolver implements ConnectionResolver {
 
   private final EnvironmentConfig environment;
-  private final CredentialProvider credentials;
+  private final PasswordProvider passwords;
 
-  public JdbcConnectionResolver(EnvironmentConfig environment, CredentialProvider credentials) {
+  public JdbcConnectionResolver(EnvironmentConfig environment, PasswordProvider passwords) {
     this.environment = environment;
-    this.credentials = credentials;
+    this.passwords = passwords;
   }
 
   @Override
   public Connection resolve(String environmentName, String databaseAlias) throws SQLException {
     DatabaseSettings settings = environment.database(databaseAlias);
-    String password = credentials.password(settings.credential());
+    String password =
+        passwords.password(environment.environment(), databaseAlias, settings.username());
     if (!settings.jdbcUrl().startsWith("jdbc:")) {
       throw new InitiumDbException(
           "The jdbcUrl of database '"

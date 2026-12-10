@@ -2,6 +2,7 @@ package cl.etimo.initiumdb;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.TimeZone;
 import org.junit.jupiter.api.AfterEach;
@@ -23,6 +24,12 @@ class DatasetTypesTest {
 
   @TempDir Path tmp;
   Fixture fx;
+
+  @AfterEach
+  void renameTheCaseBeforeCleanup() throws IOException {
+    Fixture.renameBeforeCleanup(tmp.resolve("project"));
+  }
+
   TimeZone previous;
 
   @BeforeEach

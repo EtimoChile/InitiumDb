@@ -101,34 +101,36 @@ Both containers, and both apply paths (the optimized upsert and DBUnit's `REFRES
 - **Privileges:** `SELECT`, `INSERT` and `UPDATE` on the tables (on PostgreSQL also `USAGE` on the
   schema) are enough to capture and prepare; the connecting user does not need to own the schema.
 
-## Credential providers
+## Password providers
 
 `idb-capture` and `idb-prepare` obtain each database password from a
-`CredentialProvider` (`cl.etimo.initiumdb.core`), looked up by the `credential`
-name of the environment configuration:
+`PasswordProvider` (`cl.etimo.initiumdb.core`), which receives the environment,
+the database alias and the configured user:
 
 ```java
-public interface CredentialProvider {
-  String password(String credential);
+public interface PasswordProvider {
+  String password(String environment, String alias, String username);
 }
 ```
 
-The built-in `DefaultCredentialProvider` reads the `IDB_CREDENTIAL_<NAME>`
-environment variable and falls back to the encrypted local secrets file.
-`JdbcConnectionResolver` combines the provider with the environment
+The built-in `DefaultPasswordProvider` reads the `IDB_<ENV>_<ALIAS>_PASSWORD`
+environment variable and falls back to the encrypted local secrets file, keyed
+by alias. `JdbcConnectionResolver` combines the provider with the environment
 configuration to open the connection, so a provider deals only with secrets,
 never with JDBC URLs or connections.
 
 A provider for another source (a corporate vault, the secret store of a CI/CD
-platform) implements the same interface. It must:
+platform) implements the same interface. Mapping an alias or a shared account to
+a path of that source is the provider's task, not the environment file's. It
+must:
 
 - never log, print or include the password in an exception message;
-- fail with an `InitiumDbException` that names the credential and the source,
+- fail with an `InitiumDbException` that names the alias and the source,
   so the command reports it and exits with code `1`;
 - not cache passwords beyond the run of a command.
 
 A provider is plugged in where `DataCommand` (`cl.etimo.initiumdb.cli`) builds
-the `JdbcConnectionResolver`, in place of or around `DefaultCredentialProvider`
+the `JdbcConnectionResolver`, in place of or around `DefaultPasswordProvider`
 (for example, trying the new source first and falling back to the built-in
 one), and the distribution is rebuilt with `mvn package`.
 

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -14,6 +15,11 @@ class CaptureTest {
 
   @TempDir Path tmp;
   Fixture fx;
+
+  @AfterEach
+  void renameTheCaseBeforeCleanup() throws IOException {
+    Fixture.renameBeforeCleanup(tmp.resolve("project"));
+  }
 
   @BeforeEach
   void setUp() {
@@ -397,7 +403,8 @@ class CaptureTest {
     // Spec: README.md > Connections and secrets (secrets must not appear in logs)
     // When: wrong password
     CliRun run =
-        CliRun.capture(java.util.Map.of("IDB_CREDENTIAL_CRM", "p4ssw0rd-xyz"), fx.home, fx.args());
+        CliRun.capture(
+            java.util.Map.of("IDB_DEV_CRM_PASSWORD", "p4ssw0rd-xyz"), fx.home, fx.args());
     // Then
     assertThat(run.exitCode()).isEqualTo(1);
     assertThat(run.out() + run.err()).doesNotContain("p4ssw0rd-xyz").doesNotContain(fx.url);
@@ -436,7 +443,7 @@ class CaptureTest {
   }
 
   @Test
-  void captureFailsWhenNoCredentialIsAvailable() {
+  void captureFailsWhenNoPasswordIsAvailable() {
     // Spec: README.md > Local secrets
     // When: no env var and no secrets file
     CliRun run = CliRun.capture(java.util.Map.of(), fx.home, fx.args());

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Breaking: the `credential` concept is removed. Variables are now `IDB_<ENV>_<ALIAS>_ENGINE`/`URL`/`USER`/`PASSWORD` (was `IDB_<ALIAS>_*` and `IDB_CREDENTIAL_<NAME>`), the secrets file is keyed by database alias, the `credential` field of the environment file is rejected, environment names are lower-case letters and digits, and `CredentialProvider` is replaced by `PasswordProvider`. To migrate, rename the variables, remove `credential` and add a secrets entry for each alias that shared one.
+
 ## 0.8.0 - 2026-12-04
 
 - Breaking: `tables[].sql` is removed from `<ALIAS>.queries.yml` and replaced by an optional `where` condition; InitiumDb selects every column and orders the rows by key. A file that still has `sql` fails naming the table. To migrate, keep only the condition: `sql: SELECT * FROM CUSTOMER WHERE CUSTOMER_ID IN (1001, 1002)` becomes `where: CUSTOMER_ID IN (1001, 1002)`, and a table captured whole needs neither. Column lists, joins and `ORDER BY` have no replacement; a condition on another table is written as a subquery.

@@ -31,7 +31,7 @@ public final class EngineScenario {
     project = root.resolve("project");
     configDir = root.resolve("cfg");
     home = root.resolve("home");
-    env = Map.of("IDB_CREDENTIAL_CRM", password);
+    env = Map.of("IDB_DEV_CRM_PASSWORD", password);
     write(
         configDir.resolve("dev.yml"),
         "version: 1\nenvironment: dev\ndatabases:\n  CRM:\n    engine: "

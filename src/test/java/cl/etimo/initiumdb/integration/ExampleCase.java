@@ -17,7 +17,7 @@ import java.util.stream.Stream;
  * Test helper for the shipped examples ({@code examples/<engine>}): a verbatim copy of one example
  * directory, used as README.md > "Directory layout" tells a user to. The test only points the
  * example's {@code CRM} alias at a disposable database through the documented {@code
- * IDB_CRM_URL}/{@code IDB_CRM_USER} overrides and writes the password into {@code
+ * IDB_DEV_CRM_URL}/{@code IDB_DEV_CRM_USER} overrides and writes the password into {@code
  * dev.secrets.json}, copied from {@code secrets.example.json}.
  */
 public final class ExampleCase {
@@ -37,7 +37,7 @@ public final class ExampleCase {
     }
     example = root.resolve(engine);
     home = root.resolve("home");
-    env = Map.of("IDB_CRM_URL", jdbcUrl, "IDB_CRM_USER", username);
+    env = Map.of("IDB_DEV_CRM_URL", jdbcUrl, "IDB_DEV_CRM_USER", username);
     copyTree(source, example);
   }
 
