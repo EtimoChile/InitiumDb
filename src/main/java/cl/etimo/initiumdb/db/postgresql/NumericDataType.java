@@ -1,5 +1,6 @@
 package cl.etimo.initiumdb.db.postgresql;
 
+import cl.etimo.initiumdb.db.KeyOrder;
 import java.math.BigDecimal;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -13,7 +14,8 @@ import org.dbunit.dataset.datatype.TypeCastException;
 /**
  * PostgreSQL {@code numeric}, as DBUnit's {@link BigDecimal} type plus the values {@code NaN},
  * {@code Infinity} and {@code -Infinity} that {@code numeric} accepts and {@link BigDecimal} cannot
- * hold. Those are kept as text and bound as a parameter of unspecified type.
+ * hold. Those are kept as text and bound as a parameter of unspecified type, and compared as {@link
+ * KeyOrder#NUMERIC} does, since a number and a special value are not comparable as they are.
  */
 final class NumericDataType extends AbstractDataType {
 
@@ -31,6 +33,11 @@ final class NumericDataType extends AbstractDataType {
       return text.strip();
     }
     return DataType.NUMERIC.typeCast(value);
+  }
+
+  @Override
+  protected int compareNonNulls(Object value1, Object value2) throws TypeCastException {
+    return KeyOrder.NUMERIC.compare(typeCast(value1), typeCast(value2));
   }
 
   @Override

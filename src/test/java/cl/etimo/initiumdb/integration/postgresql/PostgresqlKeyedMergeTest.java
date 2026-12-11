@@ -75,7 +75,8 @@ class PostgresqlKeyedMergeTest {
         "CREATE TABLE km.hinted (id INT PRIMARY KEY, grp INT, note VARCHAR(20))",
         "CREATE TABLE km.grouped (id INT PRIMARY KEY, grp INT, note VARCHAR(20))",
         "CREATE TABLE km.tagged (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, grp INT,"
-            + " note VARCHAR(20))");
+            + " note VARCHAR(20))",
+        "CREATE TABLE km.measure (id INT PRIMARY KEY, v NUMERIC)");
   }
 
   @AfterAll
@@ -108,7 +109,8 @@ class PostgresqlKeyedMergeTest {
         "DELETE FROM km.stamp",
         "DELETE FROM km.hinted",
         "DELETE FROM km.grouped",
-        "DELETE FROM km.tagged");
+        "DELETE FROM km.tagged",
+        "DELETE FROM km.measure");
   }
 
   private static Connection connection() throws SQLException {
@@ -647,5 +649,31 @@ class PostgresqlKeyedMergeTest {
     assertThat(scalar("SELECT note FROM km.tagged WHERE id = 1")).isEqualTo("a");
     assertThat(scalar("SELECT note FROM km.tagged WHERE id = 2")).isEqualTo("b");
     assertThat(again.out()).contains("2 unchanged, 0 updated, 0 inserted");
+  }
+
+  @Test
+  void aNumericColumnMovesBetweenFiniteAndSpecialValues() throws Exception {
+    // Spec: DEC-027 (a non-key column is compared by value, NaN and the infinities included)
+    // Given: rows whose non-key numeric value goes from a number to a special value and back, and
+    // rows that already agree
+    execute(
+        "INSERT INTO km.measure VALUES (1, 1.5), (2, 'NaN'), (3, 'Infinity'), (4, 2), (5, 'NaN')");
+    EngineScenario scenario =
+        scenario(
+            "  - name: measure\n    key: id\n",
+            "<measure id=\"1\" v=\"NaN\"/>\n<measure id=\"2\" v=\"2.5\"/>\n"
+                + "<measure id=\"3\" v=\"-Infinity\"/>\n<measure id=\"4\" v=\"2.00\"/>\n"
+                + "<measure id=\"5\" v=\"NaN\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+    EngineScenario.Result again = scenario.prepare();
+
+    // Then
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out()).contains("2 unchanged, 3 updated, 0 inserted");
+    assertThat(scalar("SELECT string_agg(v::text, ',' ORDER BY id) FROM km.measure"))
+        .isEqualTo("NaN,2.5,-Infinity,2,NaN");
+    assertThat(again.out()).contains("5 unchanged, 0 updated, 0 inserted");
   }
 }
