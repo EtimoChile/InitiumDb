@@ -116,7 +116,8 @@ public record KeyOrder(String expression, Comparator<Object> comparator) {
   /**
    * The key columns of a table, as columns of the database: the primary key or, for a table without
    * one, the declared ones. Fails naming the table when it has both, a declared column does not
-   * exist, there is no key at all, or a key column has a type the engine cannot order (DEC-027).
+   * exist, a column the database assigns is not among them, there is no key at all, or a key column
+   * has a type the engine cannot order (DEC-027).
    */
   public static List<Column> keyColumns(
       DatabaseEngine engine,
@@ -159,6 +160,20 @@ public record KeyOrder(String expression, Comparator<Object> comparator) {
                   + " is not a column of the table.");
         }
         keys.add(found);
+      }
+      // the merge never compares or updates a column the database assigns, so a key that leaves
+      // one out would report rows as equal that differ in it
+      for (Column column : table.getColumns()) {
+        if (column.getAutoIncrement() == Column.AutoIncrement.YES && !keys.contains(column)) {
+          throw new InitiumDbException(
+              "Column '"
+                  + column.getColumnName()
+                  + "' of table '"
+                  + name
+                  + "' is assigned by the database, so it must be part of 'key' in "
+                  + file
+                  + ".");
+        }
       }
     }
     for (Column key : keys) {
