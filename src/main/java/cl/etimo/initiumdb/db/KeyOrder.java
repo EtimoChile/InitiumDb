@@ -114,9 +114,9 @@ public record KeyOrder(String expression, Comparator<Object> comparator) {
   }
 
   /**
-   * The key columns of a table, as columns of the database: the declared ones or, when none is
-   * declared, the primary key. Fails naming the table when a column does not exist, there is no key
-   * at all, or a key column has a type the engine cannot order (DEC-027).
+   * The key columns of a table, as columns of the database: the primary key or, for a table without
+   * one, the declared ones. Fails naming the table when it has both, a declared column does not
+   * exist, there is no key at all, or a key column has a type the engine cannot order (DEC-027).
    */
   public static List<Column> keyColumns(
       DatabaseEngine engine,
@@ -138,6 +138,14 @@ public record KeyOrder(String expression, Comparator<Object> comparator) {
                 + ", or add a primary key.");
       }
     } else {
+      if (table.getPrimaryKeys().length > 0) {
+        throw new InitiumDbException(
+            "Table '"
+                + name
+                + "' has a primary key, which identifies its rows: remove 'key' from it in "
+                + file
+                + " ('key' is for tables without a primary key).");
+      }
       for (String column : declared) {
         Column found = Columns.getColumn(column, table.getColumns());
         if (found == null) {

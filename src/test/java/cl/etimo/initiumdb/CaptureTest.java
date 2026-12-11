@@ -254,12 +254,32 @@ class CaptureTest {
   void aKeyColumnThatIsNotInTheTableIsRejected() {
     // Spec: README.md > Capture queries (key)
     // Given
-    fx.write("CRM.queries.yml", "tables:\n  - name: CUSTOMER\n    key: [NAME, CODE]\n");
+    fx.sql("CREATE TABLE AUDIT_LOG (SEQ INT, MESSAGE VARCHAR(30))");
+    fx.write("CRM.queries.yml", "tables:\n  - name: AUDIT_LOG\n    key: [SEQ, CODE]\n");
     // When
     CliRun run = fx.capture();
     // Then
     assertThat(run.exitCode()).isEqualTo(1);
-    assertThat(run.err()).contains("CODE").contains("CUSTOMER");
+    assertThat(run.err()).contains("CODE").contains("AUDIT_LOG");
+  }
+
+  @Test
+  void aTableWithAPrimaryKeyCannotDeclareAKey() {
+    // Spec: README.md > Capture queries (key only for a table without a primary key) and DEC-027
+    // Given: a table with a primary key, and a key that is the primary key or another column
+    for (String key : new String[] {"CUSTOMER_ID", "NAME"}) {
+      fx.write("CRM.dataset.xml", "<dataset/>");
+      fx.write("CRM.queries.yml", "tables:\n  - name: CUSTOMER\n    key: " + key + "\n");
+      // When
+      CliRun run = fx.capture();
+      // Then: it fails naming the table, and the dataset is kept
+      assertThat(run.exitCode()).as(key).isEqualTo(1);
+      assertThat(run.err())
+          .as(key)
+          .contains("Table 'CUSTOMER' has a primary key")
+          .contains("remove 'key'");
+      assertThat(fx.read("CRM.dataset.xml")).isEqualTo("<dataset/>");
+    }
   }
 
   @Test

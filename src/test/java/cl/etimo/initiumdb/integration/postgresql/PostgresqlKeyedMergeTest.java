@@ -73,10 +73,7 @@ class PostgresqlKeyedMergeTest {
         "CREATE TABLE km.stamp (t TIMESTAMP, d DATE, note INT)",
         "CREATE TABLE km.reading (v DOUBLE PRECISION, at TIMESTAMPTZ)",
         "CREATE TABLE km.hinted (id INT PRIMARY KEY, grp INT, note VARCHAR(20))",
-        "CREATE TABLE km.grouped (id INT PRIMARY KEY, grp INT, note VARCHAR(20))",
-        "CREATE TABLE km.tagged (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, grp INT,"
-            + " note VARCHAR(20))",
-        "CREATE TABLE km.measure (id INT PRIMARY KEY, v NUMERIC)");
+        "CREATE TABLE km.measure (id INT, v NUMERIC)");
   }
 
   @AfterAll
@@ -108,8 +105,6 @@ class PostgresqlKeyedMergeTest {
         "DELETE FROM km.ident",
         "DELETE FROM km.stamp",
         "DELETE FROM km.hinted",
-        "DELETE FROM km.grouped",
-        "DELETE FROM km.tagged",
         "DELETE FROM km.measure");
   }
 
@@ -577,36 +572,6 @@ class PostgresqlKeyedMergeTest {
   }
 
   @Test
-  void rowsSharingADeclaredKeyArePairedByTheirPrimaryKey() throws Exception {
-    // Spec: README.md > Capture queries (rows of a key are paired by primary key first) and DEC-027
-    // Given: a key that is not the primary key, and two groups stored in opposite orders, so that
-    // one of them is read in another order than the dataset holds it
-    execute(
-        "INSERT INTO km.grouped VALUES (2, 1, 'old')",
-        "INSERT INTO km.grouped VALUES (1, 1, 'old')",
-        "INSERT INTO km.grouped VALUES (3, 2, 'old')",
-        "INSERT INTO km.grouped VALUES (4, 2, 'old')");
-    EngineScenario scenario =
-        scenario(
-            "  - name: grouped\n    key: grp\n",
-            "<grouped id=\"1\" grp=\"1\" note=\"one\"/>\n"
-                + "<grouped id=\"2\" grp=\"1\" note=\"two\"/>\n"
-                + "<grouped id=\"3\" grp=\"2\" note=\"three\"/>\n"
-                + "<grouped id=\"4\" grp=\"2\" note=\"four\"/>\n");
-
-    // When
-    EngineScenario.Result prepared = scenario.prepare();
-
-    // Then: neither update takes the other row's primary key
-    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
-    assertThat(prepared.out()).contains("0 unchanged, 4 updated, 0 inserted");
-    assertThat(scalar("SELECT note FROM km.grouped WHERE id = 1")).isEqualTo("one");
-    assertThat(scalar("SELECT note FROM km.grouped WHERE id = 2")).isEqualTo("two");
-    assertThat(scalar("SELECT note FROM km.grouped WHERE id = 3")).isEqualTo("three");
-    assertThat(scalar("SELECT note FROM km.grouped WHERE id = 4")).isEqualTo("four");
-  }
-
-  @Test
   void aComputedKeyColumnIsRejectedByCaptureAndPrepare() throws Exception {
     // Spec: DEC-027 (a computed column, never written, cannot be a key)
     // Given: a key declared on a stored generated column
@@ -627,28 +592,20 @@ class PostgresqlKeyedMergeTest {
   }
 
   @Test
-  void rowsWithAnIdentityPrimaryKeyAreNotTakenForOneAnother() throws Exception {
-    // Spec: README.md > Capture queries (rows of a key are paired by primary key first) and DEC-027
-    // Given: an identity primary key outside the declared key, and two rows with swapped notes
-    execute(
-        "INSERT INTO km.tagged (id, grp, note) OVERRIDING SYSTEM VALUE VALUES (1, 7, 'b')",
-        "INSERT INTO km.tagged (id, grp, note) OVERRIDING SYSTEM VALUE VALUES (2, 7, 'a')");
+  void aTableWithAPrimaryKeyThatDeclaresAKeyIsRejectedByPrepare() throws Exception {
+    // Spec: DEC-027 (key only for a table without a primary key)
+    // Given: a table with a primary key and a key on another column
+    execute("INSERT INTO km.hinted VALUES (1, 1, 'old')");
     EngineScenario scenario =
-        scenario(
-            "  - name: tagged\n    key: grp\n",
-            "<tagged id=\"1\" grp=\"7\" note=\"a\"/>\n"
-                + "<tagged id=\"2\" grp=\"7\" note=\"b\"/>\n");
+        scenario("  - name: hinted\n    key: grp\n", "<hinted id=\"1\" grp=\"1\" note=\"new\"/>\n");
 
     // When
     EngineScenario.Result prepared = scenario.prepare();
-    EngineScenario.Result again = scenario.prepare();
 
     // Then
-    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
-    assertThat(prepared.out()).contains("0 unchanged, 2 updated, 0 inserted");
-    assertThat(scalar("SELECT note FROM km.tagged WHERE id = 1")).isEqualTo("a");
-    assertThat(scalar("SELECT note FROM km.tagged WHERE id = 2")).isEqualTo("b");
-    assertThat(again.out()).contains("2 unchanged, 0 updated, 0 inserted");
+    assertThat(prepared.exitCode()).isEqualTo(1);
+    assertThat(prepared.err()).contains("Table 'hinted' has a primary key");
+    assertThat(scalar("SELECT note FROM km.hinted WHERE id = 1")).isEqualTo("old");
   }
 
   @Test

@@ -130,7 +130,7 @@ idb-capture --case path/to/testdata/regression --environment dev [--config-dir d
 
 `idb-capture` does not construct the test scenario: the developer has already prepared the desired data. Captured datasets must be reviewed before committing them to Git; **InitiumDb does not automatically anonymize or mask data**.
 
-Before any query runs, every configured table is looked up in the database: a table that has **no primary key** and no declared `key`, whose `key` names a column it does not have or one of a type that cannot be a key, or whose name reaches no table (see [Tables of other schemas](#tables-of-other-schemas)), fails the capture with its name. `idb-prepare` matches rows by key and could not apply it (see [`idb-prepare`](#idb-prepare)); the check is repeated there, because the target database may differ.
+Before any query runs, every configured table is looked up in the database: a table that has **no primary key** and no declared `key`, one that **has a primary key and declares a `key`**, whose `key` names a column it does not have or one of a type that cannot be a key, or whose name reaches no table (see [Tables of other schemas](#tables-of-other-schemas)), fails the capture with its name. `idb-prepare` matches rows by key and could not apply it (see [`idb-prepare`](#idb-prepare)); the check is repeated there, because the target database may differ.
 
 Rows are streamed from the database straight into a temporary file (`.idb-capture-*.tmp`, next to the dataset) and never held in memory; no extra query is run to count them. Each table is reported with its row count and elapsed time when it finishes (`CUSTOMER: 120 row(s) in 0.42 s`), then the dataset total (`dataset: 480 row(s) in 3.05 s`) and the alias line (`Alias GL (dev) 1 of 2: captured 6 table(s), 480 row(s) into ... in 3.10 s`). The temporary file replaces the dataset only when every table succeeded, so a failed or interrupted capture keeps the previous dataset.
 
@@ -284,7 +284,7 @@ tables:
 Each entry names a table and, optionally:
 
 - **`where`**: the condition that selects its rows (the scope), written as SQL without the `WHERE` keyword; it may span several lines and end with a comment. Without it the whole table is the scope. InitiumDb builds the query itself: `SELECT * FROM "<name>" WHERE (<where>) ORDER BY <key>`. Every column is captured, and rows are ordered by key, so the dataset file is deterministic. `idb-prepare` uses the same scope for a table merged by key.
-- **`key`**: the column, or list of columns, that identifies the rows of the table. It defaults to the primary key, and is **required for a table without a primary key**. It need not be unique: rows that share a key are matched among themselves.
+- **`key`**: the column, or list of columns, that identifies the rows of the table. It is **only for a table without a primary key**, where it is required; a table with one is identified by it, and a `key` declared on such a table fails the capture and `idb-prepare` naming the table. It need not be unique: rows that share a key are matched among themselves.
 - **`delete`**: `true` deletes the rows of the scope that the dataset does not hold when the dataset is applied. The default is `false`.
 - **`hint`**: an optimizer hint for the queries that read the scope, written as the text inside the hint comment, without `/*+` and `*/` (for example `hint: INDEX(AUDIT_LOG AUDIT_LOG_CUSTOMER_IX)`). InitiumDb places it right after `SELECT`, the only place a hint is read: `SELECT /*+ <hint> */ * FROM ...` when capturing, and in the read of the target when `idb-prepare` merges the table by key. Oracle reads it natively; PostgreSQL reads it only with the `pg_hint_plan` extension, and otherwise ignores it as a comment. A hint never changes which rows are read or their order. A hint that holds `/*` or `*/` is rejected naming the table.
 
@@ -298,10 +298,8 @@ The order of `tables` is significant: the dataset keeps it and `idb-prepare` app
 
 `idb-prepare` applies a table with `key` or `delete` in Java, without DBUnit's `REFRESH`, whatever `--refresh` says. It reads the scope of the table from the target (the `where` above, ordered by key, with the `hint` if any) together with each row's locator (`ROWID` on Oracle; on PostgreSQL `ctid` and the table that holds the row, since a table is read with those that inherit from it), and matches it with the dataset rows, which come in the same order:
 
-- rows of a key with the same primary key are paired first, so that, with a `key` that is not the primary key, no row is given the primary key of another nor taken for another;
-- of the rest, a target row is identical to a dataset row of the same key when they agree in every column except LOBs and identity columns;
-- an identical pair is left untouched; its LOBs are rewritten only when they differ;
-- the remaining rows of a key are paired, and each target row is updated by its locator, as is a pair of the same primary key that is not identical;
+- a target row identical to a dataset row of the same key, in every column except LOBs, is left untouched; its LOBs are rewritten only when they differ;
+- the remaining rows of a key are paired, and each target row is updated by its locator;
 - dataset rows left over are inserted;
 - target rows left over are deleted by locator when `delete` is `true`, and kept otherwise.
 
@@ -401,7 +399,7 @@ Earlier versions used names without the environment (`IDB_<ALIAS>_URL`, `IDB_CRE
 
 - **The case carries all the data it needs.** Every record the test reads, including the records the captured rows reference, must be in the case's datasets; nothing is assumed to exist already in the target environment.
 - **Identifiers are those of the source environment.** Rows are applied with the keys they had when captured; InitiumDb never remaps or regenerates them.
-- **The dataset wins.** A row whose primary key already exists in the target is overwritten with the dataset's values; a row that does not exist is inserted. A table merged by key is matched by its `key` instead and, with `delete`, also loses the rows of its scope that the dataset does not hold. A row of the target that holds the same value of another unique key under a different primary key is not matched: the database rejects the row and the run fails, so such conflicts are resolved in the pre hook.
+- **The dataset wins.** A row whose primary key already exists in the target is overwritten with the dataset's values; a row that does not exist is inserted. A table merged by key is matched by its key (its primary key, or the `key` declared for a table without one) instead and, with `delete`, also loses the rows of its scope that the dataset does not hold. A row of the target that holds the same value of another unique key under a different primary key is not matched: the database rejects the row and the run fails, so such conflicts are resolved in the pre hook.
 - **Everything else is adapted in the SQL hooks:** environment-specific values, conflicting rows, sequences and any other alignment the target needs. InitiumDb has no per-environment datasets and no value substitution or transformation.
 
 ## Connections and secrets
