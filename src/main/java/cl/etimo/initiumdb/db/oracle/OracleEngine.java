@@ -272,10 +272,10 @@ public final class OracleEngine implements DatabaseEngine {
     return typeName != null && typeName.equalsIgnoreCase("DATE");
   }
 
-  /** Synonyms may point to synonyms; a loop of them ends here. */
   /** ORA-00904: where a database without {@code COLLATION} reports the function. */
   private static final int INVALID_IDENTIFIER = 904;
 
+  /** Synonyms may point to synonyms; a loop of them ends here. */
   private static final int SYNONYM_DEPTH = 32;
 
   /**
