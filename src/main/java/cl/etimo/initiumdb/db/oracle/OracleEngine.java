@@ -76,7 +76,9 @@ public final class OracleEngine implements DatabaseEngine {
    * With a binary {@code NLS_SORT}, {@code CHAR} and {@code VARCHAR2} sort by the bytes of the
    * database character set; in AL32UTF8 that is the UTF-8 order of {@link #keyOrder}, so the plain
    * column is used and an index on it can serve the order. Other character sets, and the national
-   * types ({@code NCHAR}, {@code NVARCHAR2}: AL16UTF16 or CESU-8), are converted.
+   * types ({@code NCHAR}, {@code NVARCHAR2}: AL16UTF16 or CESU-8), are converted. So is a column
+   * declared with a linguistic or case-insensitive collation ({@code BINARY_CI}, {@code GENERIC_M},
+   * ...), which {@code NLS_SORT} does not override.
    */
   @Override
   public String keyOrderExpression(Connection connection, String table, Column column)
@@ -84,10 +86,35 @@ public final class OracleEngine implements DatabaseEngine {
     String type = column.getSqlTypeName() == null ? "" : column.getSqlTypeName();
     String expression = keyOrder(column).expression();
     if (Set.of("CHAR", "VARCHAR2").contains(type.toUpperCase(Locale.ROOT))
-        && "AL32UTF8".equals(characterSet(connection))) {
+        && "AL32UTF8".equals(characterSet(connection))
+        && bySessionSort(connection, table, column)) {
       return "%s";
     }
     return expression;
+  }
+
+  /**
+   * Whether the column sorts as the session's {@code NLS_SORT} says, and not as a collation of its
+   * own. {@code COLLATION} (Oracle 12.2) names the collation of the column; databases without it
+   * have no column collations, and a table without rows has nothing to order.
+   */
+  private static boolean bySessionSort(Connection connection, String table, Column column)
+      throws SQLException {
+    String sql =
+        "SELECT COLLATION("
+            + SqlIdentifiers.quote(column.getColumnName())
+            + ") FROM "
+            + SqlIdentifiers.quote(table)
+            + " WHERE ROWNUM = 1";
+    try (Statement statement = connection.createStatement();
+        ResultSet rs = statement.executeQuery(sql)) {
+      return !rs.next() || Set.of("BINARY", "USING_NLS_COMP").contains(rs.getString(1));
+    } catch (SQLException e) {
+      if (e.getErrorCode() == INVALID_IDENTIFIER) {
+        return true;
+      }
+      throw e;
+    }
   }
 
   private static String characterSet(Connection connection) throws SQLException {
@@ -246,6 +273,9 @@ public final class OracleEngine implements DatabaseEngine {
   }
 
   /** Synonyms may point to synonyms; a loop of them ends here. */
+  /** ORA-00904: where a database without {@code COLLATION} reports the function. */
+  private static final int INVALID_IDENTIFIER = 904;
+
   private static final int SYNONYM_DEPTH = 32;
 
   /**
