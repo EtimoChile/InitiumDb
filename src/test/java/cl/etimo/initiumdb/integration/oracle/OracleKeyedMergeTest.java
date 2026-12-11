@@ -60,7 +60,8 @@ class OracleKeyedMergeTest {
         "CREATE TABLE KM.NODE (ID NUMBER(10) PRIMARY KEY, PARENT_ID NUMBER(10) REFERENCES"
             + " KM.NODE (ID))",
         "CREATE TABLE KM.HINTED (ID NUMBER(10) PRIMARY KEY, GRP NUMBER(10), NOTE VARCHAR2(20))",
-        "CREATE INDEX KM.HINTED_GRP_IX ON KM.HINTED (GRP)");
+        "CREATE INDEX KM.HINTED_GRP_IX ON KM.HINTED (GRP)",
+        "CREATE TABLE KM.GROUPED (ID NUMBER(10) PRIMARY KEY, GRP NUMBER(10), NOTE VARCHAR2(20))");
   }
 
   @AfterAll
@@ -83,7 +84,8 @@ class OracleKeyedMergeTest {
         "DELETE FROM KM.AMOUNT",
         "DELETE FROM KM.STAMP",
         "DELETE FROM KM.NODE",
-        "DELETE FROM KM.HINTED");
+        "DELETE FROM KM.HINTED",
+        "DELETE FROM KM.GROUPED");
   }
 
   /** The disposable instance's {@code system} account sets up and checks the data. */
@@ -463,5 +465,35 @@ class OracleKeyedMergeTest {
     assertThat(prepared.out()).contains("NODE: 5 deleted");
     assertThat(scalar("SELECT COUNT(*) FROM KM.NODE")).isEqualTo("1");
     assertThat(scalar("SELECT ID FROM KM.NODE")).isEqualTo("10");
+  }
+
+  @Test
+  void rowsSharingADeclaredKeyArePairedByTheirPrimaryKey() throws Exception {
+    // Spec: README.md > Capture queries (rows of a key are paired by primary key first) and DEC-027
+    // Given: a key that is not the primary key, and two groups stored in opposite orders, so that
+    // one of them is read in another order than the dataset holds it
+    execute(
+        "INSERT INTO KM.GROUPED VALUES (2, 1, 'old')",
+        "INSERT INTO KM.GROUPED VALUES (1, 1, 'old')",
+        "INSERT INTO KM.GROUPED VALUES (3, 2, 'old')",
+        "INSERT INTO KM.GROUPED VALUES (4, 2, 'old')");
+    EngineScenario scenario =
+        scenario(
+            "  - name: GROUPED\n    key: GRP\n",
+            "<GROUPED ID=\"1\" GRP=\"1\" NOTE=\"one\"/>\n"
+                + "<GROUPED ID=\"2\" GRP=\"1\" NOTE=\"two\"/>\n"
+                + "<GROUPED ID=\"3\" GRP=\"2\" NOTE=\"three\"/>\n"
+                + "<GROUPED ID=\"4\" GRP=\"2\" NOTE=\"four\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: neither update takes the other row's primary key
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out()).contains("0 unchanged, 4 updated, 0 inserted");
+    assertThat(scalar("SELECT note FROM KM.GROUPED WHERE id = 1")).isEqualTo("one");
+    assertThat(scalar("SELECT note FROM KM.GROUPED WHERE id = 2")).isEqualTo("two");
+    assertThat(scalar("SELECT note FROM KM.GROUPED WHERE id = 3")).isEqualTo("three");
+    assertThat(scalar("SELECT note FROM KM.GROUPED WHERE id = 4")).isEqualTo("four");
   }
 }
