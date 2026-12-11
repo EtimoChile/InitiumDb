@@ -37,12 +37,12 @@ import org.dbunit.operation.AbstractOperation;
  * table as the file gives them (written in key order by {@code idb-capture}, which is checked), and
  * the target rows of the table's scope, read on a connection of their own with the same {@code
  * FROM}, {@code WHERE} and {@code ORDER BY} as {@code idb-capture}, plus each row's locator and
- * every column except its LOBs. Within a group of equal keys, rows identical in both sides are left
- * alone; the remaining pairs, those with the same primary key first, are updated by locator, extra
- * dataset rows inserted and, with {@code delete}, extra target rows deleted by locator. A pair that
- * differs only in its LOBs is updated only where a LOB really differs, which the database checks.
- * Statements are sent while reading, in JDBC batches of {@link BatchedUpsertOperation#BATCH_SIZE},
- * each committed (DEC-022).
+ * every column except its LOBs. Within a group of equal keys, rows with the same primary key are
+ * paired first; then rows identical in both sides are left alone; the remaining pairs are updated
+ * by locator, extra dataset rows inserted and, with {@code delete}, extra target rows deleted by
+ * locator. A pair that differs only in its LOBs is updated only where a LOB really differs, which
+ * the database checks. Statements are sent while reading, in JDBC batches of {@link
+ * BatchedUpsertOperation#BATCH_SIZE}, each committed (DEC-022).
  *
  * <p>Extra rows are deleted in the same pass when no other table of the case references the table,
  * or every such reference deletes in cascade. Otherwise their locators are kept, compactly, and the
@@ -499,8 +499,24 @@ public final class DatasetOperation extends AbstractOperation {
   /** Matches the dataset rows and target rows of one key (DEC-027). */
   private void match(Shape shape, List<Object[]> rows, List<Target> targets, Writes writes)
       throws SQLException, DataSetException {
+    // first by primary key: a row that is still there must not be given another row's, which
+    // would collide, nor be taken for another row, since an identity column is not compared
     List<Target> unmatched = new ArrayList<>();
     for (Target target : targets) {
+      int found = samePrimaryKey(shape, rows, target.values());
+      if (found < 0) {
+        unmatched.add(target);
+        continue;
+      }
+      Object[] row = rows.remove(found);
+      if (identical(shape, row, target.values())) {
+        keep(shape, row, target, writes);
+      } else {
+        writes.update(row, target.locator());
+      }
+    }
+    List<Target> others = new ArrayList<>();
+    for (Target target : unmatched) {
       int found = -1;
       for (int i = 0; i < rows.size() && found < 0; i++) {
         if (identical(shape, rows.get(i), target.values())) {
@@ -508,22 +524,9 @@ public final class DatasetOperation extends AbstractOperation {
         }
       }
       if (found < 0) {
-        unmatched.add(target);
-      } else if (shape.lobs().length > 0) {
-        writes.lobs(rows.remove(found), target.locator());
-      } else {
-        rows.remove(found);
-        writes.unchanged++;
-      }
-    }
-    // a row that is still there keeps its primary key: giving it another row's would collide
-    List<Target> others = new ArrayList<>();
-    for (Target target : unmatched) {
-      int found = samePrimaryKey(shape, rows, target.values());
-      if (found < 0) {
         others.add(target);
       } else {
-        writes.update(rows.remove(found), target.locator());
+        keep(shape, rows.remove(found), target, writes);
       }
     }
     int pairs = Math.min(rows.size(), others.size());
@@ -535,6 +538,16 @@ public final class DatasetOperation extends AbstractOperation {
     }
     for (Target target : others.subList(pairs, others.size())) {
       writes.extra(target.locator());
+    }
+  }
+
+  /** A target row identical to its dataset row outside the LOBs, which may still differ. */
+  private static void keep(Shape shape, Object[] row, Target target, Writes writes)
+      throws SQLException, DataSetException {
+    if (shape.lobs().length > 0) {
+      writes.lobs(row, target.locator());
+    } else {
+      writes.unchanged++;
     }
   }
 
