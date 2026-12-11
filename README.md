@@ -299,7 +299,7 @@ The order of `tables` is significant: the dataset keeps it and `idb-prepare` app
 `idb-prepare` applies a table with `key` or `delete` in Java, without DBUnit's `REFRESH`, whatever `--refresh` says. It reads the scope of the table from the target (the `where` above, ordered by key, with the `hint` if any) together with each row's locator (`ROWID` on Oracle; on PostgreSQL `ctid` and the table that holds the row, since a table is read with those that inherit from it), and matches it with the dataset rows, which come in the same order:
 
 - a target row identical to a dataset row of the same key, in every column except LOBs, is left untouched; its LOBs are rewritten only when they differ;
-- the remaining rows of a key are paired, and each target row is updated by its locator;
+- the remaining rows of a key are paired, those with the same primary key first (so that, with a `key` that is not the primary key, no row is given the primary key of another), and each target row is updated by its locator;
 - dataset rows left over are inserted;
 - target rows left over are deleted by locator when `delete` is `true`, and kept otherwise.
 
