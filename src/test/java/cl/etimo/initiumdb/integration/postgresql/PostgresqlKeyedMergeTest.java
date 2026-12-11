@@ -73,7 +73,9 @@ class PostgresqlKeyedMergeTest {
         "CREATE TABLE km.stamp (t TIMESTAMP, d DATE, note INT)",
         "CREATE TABLE km.reading (v DOUBLE PRECISION, at TIMESTAMPTZ)",
         "CREATE TABLE km.hinted (id INT PRIMARY KEY, grp INT, note VARCHAR(20))",
-        "CREATE TABLE km.grouped (id INT PRIMARY KEY, grp INT, note VARCHAR(20))");
+        "CREATE TABLE km.grouped (id INT PRIMARY KEY, grp INT, note VARCHAR(20))",
+        "CREATE TABLE km.tagged (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, grp INT,"
+            + " note VARCHAR(20))");
   }
 
   @AfterAll
@@ -105,7 +107,8 @@ class PostgresqlKeyedMergeTest {
         "DELETE FROM km.ident",
         "DELETE FROM km.stamp",
         "DELETE FROM km.hinted",
-        "DELETE FROM km.grouped");
+        "DELETE FROM km.grouped",
+        "DELETE FROM km.tagged");
   }
 
   private static Connection connection() throws SQLException {
@@ -619,5 +622,30 @@ class PostgresqlKeyedMergeTest {
     assertThat(prepared.exitCode()).isEqualTo(1);
     assertThat(prepared.err()).contains("'b'").contains("computed column");
     assertThat(scalar("SELECT string_agg(a || '=' || b, ',') FROM km.twice")).isEqualTo("1=2");
+  }
+
+  @Test
+  void rowsWithAnIdentityPrimaryKeyAreNotTakenForOneAnother() throws Exception {
+    // Spec: README.md > Capture queries (rows of a key are paired by primary key first) and DEC-027
+    // Given: an identity primary key outside the declared key, and two rows with swapped notes
+    execute(
+        "INSERT INTO km.tagged (id, grp, note) OVERRIDING SYSTEM VALUE VALUES (1, 7, 'b')",
+        "INSERT INTO km.tagged (id, grp, note) OVERRIDING SYSTEM VALUE VALUES (2, 7, 'a')");
+    EngineScenario scenario =
+        scenario(
+            "  - name: tagged\n    key: grp\n",
+            "<tagged id=\"1\" grp=\"7\" note=\"a\"/>\n"
+                + "<tagged id=\"2\" grp=\"7\" note=\"b\"/>\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+    EngineScenario.Result again = scenario.prepare();
+
+    // Then
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out()).contains("0 unchanged, 2 updated, 0 inserted");
+    assertThat(scalar("SELECT note FROM km.tagged WHERE id = 1")).isEqualTo("a");
+    assertThat(scalar("SELECT note FROM km.tagged WHERE id = 2")).isEqualTo("b");
+    assertThat(again.out()).contains("2 unchanged, 0 updated, 0 inserted");
   }
 }
