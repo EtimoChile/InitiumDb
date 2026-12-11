@@ -17,8 +17,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Local secrets file: a JSON object mapping each {@code credential} name of the environment file to
- * its password.
+ * Local secrets file of one environment: a JSON object mapping each database alias to its password.
  */
 public final class SecretsFile {
 
@@ -58,27 +57,27 @@ public final class SecretsFile {
   }
 
   /**
-   * Returns the password stored under {@code credential}. Encrypted values are decrypted with the
-   * key from {@code key} (requested only when needed); an empty value is an empty password. A
-   * cleartext value is used as is and the whole file is encrypted in place first, with the key from
-   * {@code newKey} (which may create it); {@code notice} then receives a message naming the file.
+   * Returns the password stored under {@code alias}. Encrypted values are decrypted with the key
+   * from {@code key} (requested only when needed); an empty value is an empty password. A cleartext
+   * value is used as is and the whole file is encrypted in place first, with the key from {@code
+   * newKey} (which may create it); {@code notice} then receives a message naming the file.
    */
   public static String resolve(
       Path file,
-      String credential,
+      String alias,
       Supplier<byte[]> key,
       Supplier<byte[]> newKey,
       Consumer<String> notice) {
     if (!Files.isRegularFile(file)) {
       throw new InitiumDbException(
-          "Secrets file not found: " + file + " (needed for credential '" + credential + "').");
+          "Secrets file not found: " + file + " (needed for the password of '" + alias + "').");
     }
-    JsonNode value = read(file).get(credential);
+    JsonNode value = read(file).get(alias);
     if (value == null) {
-      throw new InitiumDbException("Credential '" + credential + "' not found in " + file + ".");
+      throw new InitiumDbException("No password for '" + alias + "' in " + file + ".");
     }
     if (!value.isTextual()) {
-      throw new InitiumDbException("Secret '" + credential + "' in " + file + " must be a string.");
+      throw new InitiumDbException("Secret '" + alias + "' in " + file + " must be a string.");
     }
     String text = value.asText();
     if (text.isEmpty()) {
@@ -98,7 +97,7 @@ public final class SecretsFile {
       if (node instanceof ObjectNode object) {
         object
             .fieldNames()
-            .forEachRemaining(n -> Names.require(n, "credential name", file.toString()));
+            .forEachRemaining(n -> Names.require(n, "database alias", file.toString()));
         return object;
       }
     } catch (JsonProcessingException e) {

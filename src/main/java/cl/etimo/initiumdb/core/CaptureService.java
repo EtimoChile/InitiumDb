@@ -4,7 +4,10 @@ import cl.etimo.initiumdb.core.CaseConfig.DatabaseStep;
 import cl.etimo.initiumdb.core.EnvironmentConfig.DatabaseSettings;
 import cl.etimo.initiumdb.core.QueriesConfig.TableQuery;
 import cl.etimo.initiumdb.db.DatabaseEngine;
+import cl.etimo.initiumdb.db.DatasetOperation;
 import cl.etimo.initiumdb.db.Engines;
+import cl.etimo.initiumdb.db.KeyOrder;
+import cl.etimo.initiumdb.db.SqlIdentifiers;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.PrintStream;
@@ -19,6 +22,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.dbunit.DatabaseUnitException;
@@ -32,8 +36,8 @@ import org.dbunit.dataset.NoSuchTableException;
 import org.dbunit.dataset.xml.FlatXmlWriter;
 
 /**
- * Implements {@code idb-capture}: runs the configured {@code SELECT}s in declared order and writes
- * a DBUnit Flat XML dataset per alias. Data is not masked or anonymized.
+ * Implements {@code idb-capture}: selects the rows of every configured table in declared order and
+ * writes a DBUnit Flat XML dataset per alias. Data is not masked or anonymized.
  */
 public final class CaptureService {
 
@@ -66,12 +70,12 @@ public final class CaptureService {
               + caseConfig.databases().size();
       long start = System.nanoTime();
       try {
-        int tables = captureStep(step, environment, resolver, out);
+        Stats stats = captureStep(step, environment, resolver, out);
         out.println(
             label
                 + ": captured "
-                + tables
-                + " table(s) into "
+                + stats
+                + " into "
                 + step.dataset()
                 + " in "
                 + PrepareService.seconds(System.nanoTime() - start));
@@ -83,7 +87,15 @@ public final class CaptureService {
     }
   }
 
-  private static int captureStep(
+  /** What an alias step handled, as both commands report it: tables and rows. */
+  record Stats(int tables, long rows) {
+    @Override
+    public String toString() {
+      return tables + " table(s), " + rows + " row(s)";
+    }
+  }
+
+  private static Stats captureStep(
       DatabaseStep step,
       EnvironmentConfig environment,
       ConnectionResolver resolver,
@@ -99,24 +111,35 @@ public final class CaptureService {
       connection.setAutoCommit(false);
       connection.setReadOnly(true);
       engine.useSchema(connection, queries.schema());
-      IDatabaseConnection dbunit = DbUnitSession.open(connection, engine, queries.schema());
-      requirePrimaryKeys(dbunit, queries, step.queries());
-      write(connection, dbunit, queries, step.dataset(), out);
+      engine.keyOrderSession(connection);
+      IDatabaseConnection dbunit = DbUnitSession.open(connection, engine);
+      List<Map.Entry<TableQuery, String>> sql =
+          queries(connection, dbunit, engine, queries, step.queries());
+      long rows = write(connection, dbunit, sql, step.dataset(), out);
       connection.rollback();
+      return new Stats(queries.tables().size(), rows);
     }
-    return queries.tables().size();
   }
 
   /**
-   * {@code idb-prepare} matches rows by the primary key the database reports and cannot apply a
-   * table without one, on either apply path (DEC-023). Each configured table is looked up the same
-   * way {@code idb-prepare} looks it up, before any query runs, so a capture that could never be
-   * prepared fails here, naming the table, and the previous dataset is kept.
+   * Builds the query of every table before any of them runs (DEC-027), looking each table up the
+   * same way {@code idb-prepare} does, so a capture that could never be prepared fails here, naming
+   * the table, and the previous dataset is kept. A table needs a key: its primary key or the
+   * declared {@code key} (DEC-023). Every column is selected; the rows of the {@code where} scope
+   * are ordered by key, with the order of the merge for a table applied by it, so that {@code
+   * idb-prepare} can read the dataset as a stream. A declared {@code hint} follows {@code SELECT}
+   * (DEC-028).
    */
-  private static void requirePrimaryKeys(
-      IDatabaseConnection dbunit, QueriesConfig queries, Path queriesFile)
+  private static List<Map.Entry<TableQuery, String>> queries(
+      Connection connection,
+      IDatabaseConnection dbunit,
+      DatabaseEngine engine,
+      QueriesConfig queries,
+      Path queriesFile)
       throws SQLException, DataSetException {
     IDataSet database = dbunit.createDataSet();
+    String file = queriesFile.getFileName().toString();
+    List<Map.Entry<TableQuery, String>> sql = new java.util.ArrayList<>();
     for (TableQuery table : queries.tables()) {
       ITableMetaData meta;
       try {
@@ -125,63 +148,29 @@ public final class CaptureService {
         throw new InitiumDbException(
             "Table '"
                 + table.name()
-                + "' not found in the schema: idb-prepare applies its rows to the table of that"
-                + " name; correct the name in "
-                + queriesFile.getFileName()
+                + "' not found: no table of the session's schema has that name, and it reaches"
+                + " no table through an Oracle synonym or the PostgreSQL search_path;"
+                + " idb-prepare applies its rows to the table of that name; correct the name in "
+                + file
                 + ".");
       }
-      if (meta.getPrimaryKeys().length == 0) {
-        throw new InitiumDbException(
-            "Table '"
-                + table.name()
-                + "' has no primary key: idb-prepare matches rows by primary key and cannot apply"
-                + " it; add a primary key or remove the table from "
-                + queriesFile.getFileName()
-                + ".");
+      List<Column> keys = KeyOrder.keyColumns(engine, meta, table.key(), file, table.keyed());
+      String tail;
+      if (table.keyed()) {
+        tail =
+            DatasetOperation.fromWhereOrderBy(
+                engine, connection, table.name(), table.where(), keys);
+      } else {
+        // only the merge needs its order; any type can be a primary key
+        tail =
+            DatasetOperation.fromWhere(table.name(), table.where())
+                + " ORDER BY "
+                + String.join(
+                    ", ", keys.stream().map(k -> SqlIdentifiers.quote(k.getColumnName())).toList());
       }
+      sql.add(Map.entry(table, DatasetOperation.select(table.hint()) + "* " + tail));
     }
-  }
-
-  /**
-   * Flat XML uses table names as element names and column names as attribute names, so both must be
-   * valid XML names. Failing before the table is written avoids a dataset that {@code idb-prepare}
-   * cannot read.
-   */
-  private static void requireXmlNames(ITableMetaData meta) throws DataSetException {
-    String table = meta.getTableName();
-    if (!isXmlName(table)) {
-      throw new InitiumDbException(
-          "Table name '"
-              + table
-              + "' is not a valid XML name (Flat XML datasets cannot hold spaces or most"
-              + " symbols); rename the object.");
-    }
-    for (Column column : meta.getColumns()) {
-      if (!isXmlName(column.getColumnName())) {
-        throw new InitiumDbException(
-            "Column '"
-                + column.getColumnName()
-                + "' of table '"
-                + table
-                + "' is not a valid XML name (Flat XML datasets cannot hold spaces or most"
-                + " symbols); rename the object.");
-      }
-    }
-  }
-
-  static boolean isXmlName(String name) {
-    if (name == null || name.isEmpty()) {
-      return false;
-    }
-    for (int i = 0; i < name.length(); i++) {
-      char c = name.charAt(i);
-      boolean start = Character.isLetter(c) || c == '_' || c == ':';
-      boolean part = start || Character.isDigit(c) || c == '-' || c == '.';
-      if (i == 0 ? !start : !part) {
-        return false;
-      }
-    }
-    return true;
+    return sql;
   }
 
   /**
@@ -189,27 +178,34 @@ public final class CaptureService {
    * extra is run to count them), then moves it over the target, so a failed capture never clobbers
    * a good dataset.
    */
-  private static void write(
+  private static long write(
       Connection connection,
       IDatabaseConnection dbunit,
-      QueriesConfig queries,
+      List<Map.Entry<TableQuery, String>> queries,
       Path target,
       PrintStream out)
       throws SQLException, DatabaseUnitException, IOException {
+    long datasetStart = System.nanoTime();
+    long total = 0;
     Path absolute = target.toAbsolutePath();
     Files.createDirectories(absolute.getParent());
     Path temp = Files.createTempFile(absolute.getParent(), ".idb-capture-", ".tmp");
     Path withDtd = Files.createTempFile(absolute.getParent(), ".idb-capture-", ".tmp");
     try {
       Map<String, Set<String>> columns = new LinkedHashMap<>();
+      Set<String> encoded = new LinkedHashSet<>();
+      Set<String> escaped = new LinkedHashSet<>();
       try (Writer stream =
-          new SurrogatePairWriter(
-              new OutputStreamWriter(Files.newOutputStream(temp), StandardCharsets.UTF_8))) {
+          new OutputStreamWriter(Files.newOutputStream(temp), StandardCharsets.UTF_8)) {
         FlatXmlWriter writer = new FlatXmlWriter(stream, StandardCharsets.UTF_8);
         writer.startDataSet();
-        for (TableQuery table : queries.tables()) {
+        for (Map.Entry<TableQuery, String> query : queries) {
+          TableQuery table = query.getKey();
           long start = System.nanoTime();
-          long rows = writeTable(connection, dbunit, table, writer, columns);
+          long rows =
+              writeTable(
+                  connection, dbunit, table, query.getValue(), writer, columns, encoded, escaped);
+          total += rows;
           out.println(
               "  "
                   + table.name()
@@ -220,9 +216,19 @@ public final class CaptureService {
         }
         writer.endDataSet();
       }
-      // Flat XML omits NULLs, so the columns are also declared in an internal DTD
-      DatasetColumns.writeWithDtd(temp, withDtd, columns);
+      // Flat XML omits NULLs, so the columns are also declared in an internal DTD; the root
+      // element lists the names stored encoded (DEC-025) and the columns whose values are (DEC-026)
+      Map<String, String> root = new LinkedHashMap<>();
+      root.put(DatasetNames.ATTRIBUTE, String.join(" ", encoded));
+      root.put(DatasetValues.ATTRIBUTE, String.join(" ", escaped));
+      DatasetColumns.writeWithDtd(temp, withDtd, columns, root);
       Files.move(withDtd, absolute, StandardCopyOption.REPLACE_EXISTING);
+      out.println(
+          "  dataset: "
+              + total
+              + " row(s) in "
+              + PrepareService.seconds(System.nanoTime() - datasetStart));
+      return total;
     } finally {
       Files.deleteIfExists(temp);
       Files.deleteIfExists(withDtd);
@@ -233,13 +239,16 @@ public final class CaptureService {
       Connection connection,
       IDatabaseConnection dbunit,
       TableQuery table,
+      String sql,
       FlatXmlWriter writer,
-      Map<String, Set<String>> columns)
+      Map<String, Set<String>> columns,
+      Set<String> encoded,
+      Set<String> escaped)
       throws SQLException, DatabaseUnitException {
     try {
-      return streamTable(connection, dbunit, table, writer, columns);
+      return streamTable(connection, dbunit, table, sql, writer, columns, encoded, escaped);
     } catch (SQLException e) {
-      throw failed("Table '" + table.name() + "' query", table.sql(), e);
+      throw failed("Table '" + table.name() + "' query", sql, e);
     }
   }
 
@@ -247,26 +256,36 @@ public final class CaptureService {
       Connection connection,
       IDatabaseConnection dbunit,
       TableQuery table,
+      String sql,
       FlatXmlWriter writer,
-      Map<String, Set<String>> declared)
+      Map<String, Set<String>> declared,
+      Set<String> encoded,
+      Set<String> escaped)
       throws SQLException, DatabaseUnitException {
     try (Statement statement = connection.createStatement()) {
       statement.setFetchSize(FETCH_SIZE);
-      try (ResultSet rs = statement.executeQuery(table.sql())) {
+      try (ResultSet rs = statement.executeQuery(sql)) {
         ITableMetaData meta = new ResultSetTableMetaData(table.name(), rs, dbunit, true);
-        requireXmlNames(meta);
         Column[] columns = meta.getColumns();
-        Set<String> names = declared.computeIfAbsent(table.name(), k -> new LinkedHashSet<>());
-        for (Column column : columns) {
+        // Names become element and attribute names; those that are not XML names are encoded
+        ITableMetaData stored = DatasetNames.encode(meta, encoded);
+        Set<String> names =
+            declared.computeIfAbsent(stored.getTableName(), k -> new LinkedHashSet<>());
+        for (Column column : stored.getColumns()) {
           names.add(column.getColumnName());
         }
-        writer.startTable(meta);
+        String[] entries = new String[columns.length];
+        for (int i = 0; i < columns.length; i++) {
+          entries[i] = stored.getTableName() + "/" + stored.getColumns()[i].getColumnName();
+        }
+        writer.startTable(stored);
         long rows = 0;
         while (rs.next()) {
           Object[] values = new Object[columns.length];
           for (int i = 0; i < columns.length; i++) {
-            values[i] = columns[i].getDataType().getSqlValue(i + 1, rs);
-            requireXmlText(values[i], table.name(), columns[i].getColumnName(), rows + 1);
+            // Text XML cannot hold is escaped, and its column listed (DEC-026)
+            Object value = columns[i].getDataType().getSqlValue(i + 1, rs);
+            values[i] = DatasetValues.encode(value, entries[i], escaped);
           }
           writer.row(values);
           rows++;
@@ -275,44 +294,6 @@ public final class CaptureService {
         return rows;
       }
     }
-  }
-
-  /**
-   * XML 1.0 cannot hold most control characters, not even as character references, so a dataset
-   * holding one could not be read by {@code idb-prepare}. The value itself is not shown: it may be
-   * personal data.
-   */
-  private static void requireXmlText(Object value, String table, String column, long row) {
-    if (!(value instanceof String text)) {
-      return;
-    }
-    for (int i = 0; i < text.length(); ) {
-      int c = text.codePointAt(i);
-      if (!isXmlChar(c)) {
-        throw new InitiumDbException(
-            "Table '"
-                + table
-                + "', column '"
-                + column
-                + "', row "
-                + row
-                + " holds character "
-                + String.format(java.util.Locale.ROOT, "U+%04X", c)
-                + ", which a Flat XML dataset cannot store; remove or replace it in the query"
-                + " (for example with REPLACE).");
-      }
-      i += Character.charCount(c);
-    }
-  }
-
-  /** The {@code Char} production of XML 1.0; a lone surrogate reaches here as itself. */
-  private static boolean isXmlChar(int c) {
-    return c == 0x9
-        || c == 0xA
-        || c == 0xD
-        || (c >= 0x20 && c <= 0xD7FF)
-        || (c >= 0xE000 && c <= 0xFFFD)
-        || (c >= 0x10000 && c <= 0x10FFFF);
   }
 
   /** A SQL failure that names what was running and the statement itself (trusted project SQL). */

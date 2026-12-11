@@ -30,9 +30,8 @@ class PostgresqlRoundTripTest {
       "schema: Crm Owner\n"
           + "tables:\n"
           + "  - name: Customer\n"
-          + "    sql: SELECT \"Id\", \"FullName\" FROM \"Customer\" ORDER BY \"Id\"\n"
-          + "  - name: account\n"
-          + "    sql: SELECT * FROM account ORDER BY account_id\n";
+          + "    where: \"\\\"Id\\\" > 0\"\n"
+          + "  - name: account\n";
 
   @TempDir Path root;
 
@@ -157,6 +156,39 @@ class PostgresqlRoundTripTest {
     assertThat(prepared.exitCode()).as(prepared.err()).isZero();
     assertThat(scalar("SELECT name || '/' || status FROM \"Crm Owner\".strict WHERE id = 1"))
         .isEqualTo("Old/NEW");
+  }
+
+  @Test
+  void namesThatAreNotXmlNamesRoundTripOnBothApplyPaths() throws Exception {
+    // Spec: README.md > "SQL identifiers and quoting" (names that are not XML names are encoded)
+    // Given: a table and a column with spaces, captured once
+    execute(
+        "CREATE TABLE IF NOT EXISTS \"Crm Owner\".\"Order Line\" (\"Line Id\" INT PRIMARY KEY,"
+            + " \"Full Name\" TEXT)",
+        "DELETE FROM \"Crm Owner\".\"Order Line\"",
+        "INSERT INTO \"Crm Owner\".\"Order Line\" VALUES (1, 'Ana Pérez')");
+    EngineScenario scenario = scenario("schema: Crm Owner\ntables:\n  - name: Order Line\n");
+    EngineScenario.Result captured = scenario.capture();
+    assertThat(captured.exitCode()).as(captured.err()).isZero();
+    assertThat(scenario.readDataset())
+        .contains(
+            "idb-encoded=\"Order_x0020_Line Order_x0020_Line/Line_x0020_Id Order_x0020_Line/Full_x0020_Name\"")
+        .contains("<Order_x0020_Line ")
+        .contains("Full_x0020_Name=\"Ana Pérez\"");
+
+    for (String refresh : new String[] {"optimized", "dbunit"}) {
+      execute("DELETE FROM \"Crm Owner\".\"Order Line\"");
+      // When
+      EngineScenario.Result prepared = scenario.prepare(refresh);
+      // Then
+      assertThat(prepared.exitCode()).as(refresh + ": " + prepared.err()).isZero();
+      assertThat(prepared.out()).contains("Order Line: 1 row(s)");
+      assertThat(
+              scalar(
+                  "SELECT \"Full Name\" FROM \"Crm Owner\".\"Order Line\" WHERE \"Line Id\" = 1"))
+          .as(refresh)
+          .isEqualTo("Ana Pérez");
+    }
   }
 
   @Test

@@ -30,11 +30,7 @@ class OracleHookVariablesTest {
       new OracleContainer("gvenzl/oracle-free:23-slim-faststart")
           .withStartupTimeout(Duration.ofMinutes(6));
 
-  private static final String QUERIES =
-      "schema: APP\n"
-          + "tables:\n"
-          + "  - name: CUSTOMER\n"
-          + "    sql: SELECT * FROM CUSTOMER ORDER BY CUSTOMER_ID\n";
+  private static final String QUERIES = "schema: APP\n" + "tables:\n" + "  - name: CUSTOMER\n";
 
   /** Every supported type, read from the applied rows. */
   private static final String SET =

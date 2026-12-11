@@ -37,6 +37,10 @@ only if state, pending items, or decisions changed. No diary entries.
 
 - `development`: default branch; work branches start from it and PRs target it.
 - `main`: releases only; changes arrive from `development` on explicit request.
+- Before merging any PR, wait for every automated test to finish and pass, check
+  the GitHub checks (for example Dependabot and CodeQL), and wait for the Codex
+  review of the PR head and handle its comments. With all of these clear, the PR
+  may be merged with admin rights (`gh pr merge --merge --admin`).
 
 ## Governance and ownership
 

@@ -12,10 +12,8 @@ import org.dbunit.dataset.DataSetException;
 import org.dbunit.dataset.DefaultDataSet;
 import org.dbunit.dataset.IDataSet;
 import org.dbunit.dataset.ITable;
-import org.dbunit.dataset.ITableIterator;
 import org.dbunit.dataset.ITableMetaData;
 import org.dbunit.dataset.filter.DefaultColumnFilter;
-import org.dbunit.operation.AbstractOperation;
 import org.dbunit.operation.DatabaseOperation;
 
 /**
@@ -28,16 +26,12 @@ import org.dbunit.operation.DatabaseOperation;
  * (DEC-022): DBUnit sends its statements row by row, so committing per row would be slow, and one
  * transaction for the whole dataset would hold locks and undo for its whole length.
  */
-public final class DbUnitRefreshOperation extends AbstractOperation {
+public final class DbUnitRefreshOperation extends TableOperation {
 
   @Override
-  public void execute(IDatabaseConnection connection, IDataSet dataSet)
+  public void apply(IDatabaseConnection connection, IDataSet database, ITable table)
       throws DatabaseUnitException, SQLException {
-    IDataSet database = connection.createDataSet();
-    ITableIterator tables = dataSet.iterator();
-    while (tables.next()) {
-      refresh(connection, database, tables.getTable());
-    }
+    refresh(connection, database, table);
   }
 
   /** Applies one table with DBUnit's {@code REFRESH}, without its computed columns. */
