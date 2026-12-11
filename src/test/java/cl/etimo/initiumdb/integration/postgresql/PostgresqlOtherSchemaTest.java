@@ -283,6 +283,28 @@ class PostgresqlOtherSchemaTest {
   }
 
   @Test
+  void aPreHookThatChangesTheSearchPathIsFollowedWhenReadingTheTarget() throws Exception {
+    // Spec: DEC-027 (the target is read from the table the merge writes) and DEC-029
+    // Given: dup in both schemas, and a pre hook that puts audit first in the search_path
+    execute(
+        "INSERT INTO app.dup VALUES (1, 'app')",
+        "INSERT INTO audit.dup VALUES (1, 'audit'), (2, 'extra')");
+    EngineScenario scenario =
+        scenario("  - name: dup\n    delete: true\n", "<dup id=\"1\" b=\"new\"/>\n");
+    scenario.writeHook("pre", "SET search_path TO audit, app;\n");
+
+    // When
+    EngineScenario.Result prepared = scenario.prepare();
+
+    // Then: only audit.dup is read and written
+    assertThat(prepared.exitCode()).as(prepared.err()).isZero();
+    assertThat(prepared.out())
+        .contains("dup: merged by key id: 0 unchanged, 1 updated, 0 inserted, 1 deleted");
+    assertThat(scalar("SELECT string_agg(id || '=' || b, ',') FROM audit.dup")).isEqualTo("1=new");
+    assertThat(scalar("SELECT string_agg(id || '=' || a, ',') FROM app.dup")).isEqualTo("1=app");
+  }
+
+  @Test
   void captureRejectsANameThatReachesNoTable() throws Exception {
     // Spec: README.md > Tables of other schemas (a name must reach a table)
     // Given: no schema of the search_path holds the table

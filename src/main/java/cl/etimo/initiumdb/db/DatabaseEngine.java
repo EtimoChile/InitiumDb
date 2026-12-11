@@ -33,6 +33,17 @@ public interface DatabaseEngine {
   void useSchema(Connection connection, String schema) throws SQLException;
 
   /**
+   * How the session resolves unqualified names now, after the pre hook may have changed it: the
+   * {@code CURRENT_SCHEMA} on Oracle, the {@code search_path} on PostgreSQL. {@link
+   * #restoreSessionSchema} applies it to another connection, so the target of a table merged by key
+   * is read from the table the merge writes (DEC-027).
+   */
+  String sessionSchema(Connection connection) throws SQLException;
+
+  /** Makes {@code connection} resolve unqualified names as {@link #sessionSchema} read them. */
+  void restoreSessionSchema(Connection connection, String sessionSchema) throws SQLException;
+
+  /**
    * The table that unqualified SQL reaches through {@code name} when the session's schema holds no
    * table of that name, or empty when it reaches none (DEC-029): Oracle follows a synonym,
    * PostgreSQL the later schemas of the {@code search_path}. Defaults to empty.

@@ -150,25 +150,26 @@ public final class PrepareService {
     for (String stored : structure.columns().getTableNames()) {
       caseTables.add(structure.names().table(stored));
     }
-    // the target of a table merged by key is read on a connection of its own, while the merge
-    // writes and commits on this one (DEC-027)
-    DatasetOperation.ReaderSource reader =
-        () -> {
-          Connection connection = resolver.resolve(environment.environment(), step.alias());
-          try {
-            engine.useSchema(connection, schema);
-          } catch (SQLException e) {
-            connection.close();
-            throw e;
-          }
-          return connection;
-        };
-
     try (Connection connection = resolver.resolve(environment.environment(), step.alias())) {
       connection.setAutoCommit(true);
       engine.useSchema(connection, schema);
       HookVariables variables = new HookVariables(engine);
       execute(connection, pre, variables, "pre hook", out);
+      // the target of a table merged by key is read on a connection of its own, while the merge
+      // writes and commits on this one (DEC-027); it resolves names as this one does after the
+      // pre hook, which may have changed the schema, so both reach the same tables
+      String sessionSchema = keyed.isEmpty() ? null : engine.sessionSchema(connection);
+      DatasetOperation.ReaderSource reader =
+          () -> {
+            Connection readerConnection = resolver.resolve(environment.environment(), step.alias());
+            try {
+              engine.restoreSessionSchema(readerConnection, sessionSchema);
+            } catch (SQLException e) {
+              readerConnection.close();
+              throw e;
+            }
+            return readerConnection;
+          };
       long start = System.nanoTime();
       TableOperation refresh =
           mode == RefreshMode.DBUNIT ? new DbUnitRefreshOperation() : engine.refreshOperation();
