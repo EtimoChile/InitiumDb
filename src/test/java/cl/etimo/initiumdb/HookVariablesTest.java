@@ -7,8 +7,10 @@ import cl.etimo.initiumdb.core.HookVariables;
 import cl.etimo.initiumdb.core.InitiumDbException;
 import cl.etimo.initiumdb.core.SqlScript;
 import cl.etimo.initiumdb.db.Engines;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -24,6 +26,11 @@ class HookVariablesTest {
 
   @TempDir Path tmp;
   Fixture fx;
+
+  @AfterEach
+  void renameTheCaseBeforeCleanup() throws IOException {
+    Fixture.renameBeforeCleanup(tmp.resolve("project"));
+  }
 
   @BeforeEach
   void setUp() {
@@ -164,7 +171,7 @@ class HookVariablesTest {
             + "  CRM:\n    engine: postgresql\n    jdbcUrl: \""
             + fx.url
             + "\"\n    username: \"sa\"\n"
-            + "  BILLING:\n    engine: postgresql\n    credential: CRM\n    jdbcUrl: \""
+            + "  BILLING:\n    engine: postgresql\n    jdbcUrl: \""
             + fx.url
             + "\"\n    username: \"sa\"\n");
     fx.writeCase("version: 1\ndatabases:\n  - alias: CRM\n  - alias: BILLING\n");

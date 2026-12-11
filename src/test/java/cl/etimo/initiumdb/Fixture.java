@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -25,7 +26,8 @@ final class Fixture {
   final Path project;
   final Path configDir;
   final String url;
-  final Map<String, String> env = Map.of("IDB_CREDENTIAL_CRM", PASSWORD);
+  final Map<String, String> env =
+      Map.of("IDB_DEV_CRM_PASSWORD", PASSWORD, "IDB_DEV_BILLING_PASSWORD", PASSWORD);
 
   Fixture(Path root) {
     home = root.resolve("home");
@@ -131,6 +133,19 @@ final class Fixture {
     args[args.length - 2] = "--refresh";
     args[args.length - 1] = "dbunit";
     return args;
+  }
+
+  /**
+   * Windows can refuse to delete a freshly written directory; renaming it before {@code @TempDir}
+   * cleans up avoids it.
+   */
+  static void renameBeforeCleanup(Path directory) throws IOException {
+    if (Files.exists(directory)) {
+      Files.move(
+          directory,
+          directory.resolveSibling(directory.getFileName() + "-done"),
+          StandardCopyOption.ATOMIC_MOVE);
+    }
   }
 
   private static void writeFile(Path file, String content) {

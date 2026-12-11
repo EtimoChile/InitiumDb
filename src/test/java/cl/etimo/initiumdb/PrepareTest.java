@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -28,6 +29,11 @@ class PrepareTest {
 
   @TempDir Path tmp;
   Fixture fx;
+
+  @AfterEach
+  void renameTheCaseBeforeCleanup() throws IOException {
+    Fixture.renameBeforeCleanup(tmp.resolve("project"));
+  }
 
   @BeforeEach
   void setUp() {
@@ -476,7 +482,7 @@ class PrepareTest {
             + "  CRM:\n    engine: postgresql\n    jdbcUrl: \""
             + fx.url
             + "\"\n    username: \"sa\"\n"
-            + "  BILLING:\n    engine: postgresql\n    credential: CRM\n    jdbcUrl: \""
+            + "  BILLING:\n    engine: postgresql\n    jdbcUrl: \""
             + fx.url
             + "\"\n    username: \"sa\"\n");
     fx.writeCase("version: 1\ndatabases:\n  - alias: CRM\n  - alias: BILLING\n");

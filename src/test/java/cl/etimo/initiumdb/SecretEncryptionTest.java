@@ -149,8 +149,7 @@ class SecretEncryptionTest {
   }
 
   @Test
-  void cryptRejectsCredentialNamesThatAreNotUpperCaseAndLeavesTheFileUntouched()
-      throws IOException {
+  void cryptRejectsAliasesThatAreNotUpperCaseAndLeavesTheFileUntouched() throws IOException {
     // Spec: README.md > Local secrets (names: upper case, digits, '_')
     // Given
     writeSecrets("{\"crm\": \"hunter2\"}");
@@ -158,7 +157,7 @@ class SecretEncryptionTest {
     CliRun run = CliRun.crypt(NO_ENV, home, "--environment", "dev");
     // Then
     assertThat(run.exitCode()).isEqualTo(1);
-    assertThat(run.err()).contains("Invalid credential name 'crm'");
+    assertThat(run.err()).contains("Invalid database alias 'crm'");
     assertThat(Files.readString(secrets())).isEqualTo("{\"crm\": \"hunter2\"}");
   }
 

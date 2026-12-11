@@ -123,7 +123,7 @@ idb-capture --case path/to/testdata/regression --environment dev [--config-dir d
 ```
 
 1. Read the case definition and the selected environment configuration.
-2. Resolve each logical database alias and its credentials.
+2. Resolve each logical database alias and its password.
 3. Select the rows of every configured table (all its columns, within its `where`, ordered by key) in their declared order.
 4. Write the selected records to the dataset files, using DBUnit Flat XML format.
 5. Exit successfully only if the capture completes.
@@ -141,7 +141,7 @@ idb-prepare --case path/to/testdata/regression --environment qa [--config-dir di
 ```
 
 1. Read the case definition and the selected environment configuration.
-2. Resolve each logical database alias and its credentials.
+2. Resolve each logical database alias and its password.
 3. Process the configured database steps sequentially.
 4. For each alias, run the optional hook `<ALIAS>.pre.sql`, apply the dataset, then run the optional hook `<ALIAS>.post.sql`.
 5. Exit successfully only if the whole case completes: every hook and every table, in every alias.
@@ -378,18 +378,21 @@ databases:
     username: "tdm_user"
 ```
 
-A corresponding `qa.yml` would define the same logical aliases with QA endpoints and credentials. Environment files may be managed centrally or supplied locally; they need not be committed to each application repository.
+A corresponding `qa.yml` would define the same logical aliases with QA endpoints and users. Environment files may be managed centrally or supplied locally; they need not be committed to each application repository.
 
-**Names.** Database aliases (in `case.yml` and the environment file) and credential names (in the secrets file and in `credential`) must be written in upper case: letters `A-Z`, digits and `_`, starting with a letter. Every command that reads those files rejects other names, and lookups are exact. This also keeps the matching environment variable names (below) identical to the name, so they can never collide. Database object names (schema, tables, columns) are a different matter and stay exact (see [SQL identifiers and quoting](#sql-identifiers-and-quoting)).
+**Names.** Database aliases (in `case.yml`, the environment file and the secrets file) must be written in upper case: letters `A-Z`, digits and `_`, starting with a letter. Every command that reads those files rejects other names, and lookups are exact. Environment names are lower-case letters and digits, starting with a letter. Database object names (schema, tables, columns) are a different matter and stay exact (see [SQL identifiers and quoting](#sql-identifiers-and-quoting)).
 
-**`credential` is optional.** It names the secret holding the database password and defaults to the alias. Set it only to share one secret between aliases or to use another name.
+**Passwords.** The environment file holds none. A password belongs to an alias of an environment, like its URL and user: it comes from a variable (below) or from `<environment>.secrets.json`, under the alias. Aliases that use the same account each have their own entry.
 
-**Environment variables.** Each field of a database can be given by `IDB_<ALIAS>_ENGINE`, `IDB_<ALIAS>_URL` and `IDB_<ALIAS>_USER` (the alias as written); the password comes from `IDB_CREDENTIAL_<NAME>`. A variable wins over the file, and the environment file may be absent when every database of the case is fully defined by variables, which is the intended setup for CI/CD:
+**Environment variables.** Each setting of a database can be given by `IDB_<ENV>_<ALIAS>_ENGINE`, `IDB_<ENV>_<ALIAS>_URL`, `IDB_<ENV>_<ALIAS>_USER` and `IDB_<ENV>_<ALIAS>_PASSWORD`, where `<ENV>` is the environment name in upper case. The variables of several environments can be set side by side, and a command reads only those of its `--environment`. A variable wins over the file, and the environment file may be absent when every database of the case is fully defined by variables, which is the intended setup for CI/CD:
 
 ```bash
-IDB_CRM_ENGINE=postgresql IDB_CRM_URL=jdbc:postgresql://dev-crm:5432/crm IDB_CRM_USER=tdm_user \
-IDB_CREDENTIAL_CRM=... idb-prepare --case testdata/regression --environment dev
+IDB_DEV_CRM_ENGINE=postgresql IDB_DEV_CRM_URL=jdbc:postgresql://dev-crm:5432/crm \
+IDB_DEV_CRM_USER=tdm_user IDB_DEV_CRM_PASSWORD=... \
+idb-prepare --case testdata/regression --environment dev
 ```
+
+Earlier versions used names without the environment (`IDB_<ALIAS>_URL`, `IDB_CREDENTIAL_<NAME>`) and a database could name its secret in a `credential` field. A command fails, naming the replacement, when one of those variables is set for an alias it uses, and also when the environment file still has `credential`. One case is ambiguous: with an alias `QA_CRM` in `dev`, `IDB_QA_CRM_URL` is also the URL of alias `CRM` in `qa`. It is then ignored if `IDB_DEV_QA_CRM_URL` is set or there is a `qa.yml` in the configuration directory.
 
 
 **Environment portability.** A case captured in one environment (DEV) is applied to others (QA, CI) by these rules:
@@ -403,7 +406,7 @@ IDB_CREDENTIAL_CRM=... idb-prepare --case testdata/regression --environment dev
 
 Secrets are never stored in `case.yml` or `dataset.xml`, and never appear in logs.
 
-The built-in credential provider reads each password from the `IDB_CREDENTIAL_<NAME>` environment variable (the credential name as written), falling back to the encrypted local secrets file (see [Local secrets](#local-secrets)). Other sources, such as a corporate vault or the secret store of a CI/CD platform, can be supported by developing a credential provider; see [Credential providers](DEVELOPMENT.md#credential-providers) in `DEVELOPMENT.md`.
+The built-in password provider reads each password from the `IDB_<ENV>_<ALIAS>_PASSWORD` environment variable, falling back to the encrypted local secrets file (see [Local secrets](#local-secrets)). Other sources, such as a corporate vault or the secret store of a CI/CD platform, can be supported by developing a password provider; see [Password providers](DEVELOPMENT.md#password-providers) in `DEVELOPMENT.md`.
 
 ### Initialization
 
@@ -411,9 +414,9 @@ The built-in credential provider reads each password from the `IDB_CREDENTIAL_<N
 idb-init --case path/to/testdata/regression --environment dev --alias CRM [--alias postgresql:BILLING ...] [--engine oracle|postgresql] [--config-dir dir]
 ```
 
-Initialization is **cumulative and never overwrites**. `--alias [ENGINE:]NAME` is repeatable (at least one). `NAME` is converted to upper case and may use letters, digits and `_`; `ENGINE` is `oracle` or `postgresql` (case-insensitive) and defaults to `--engine` (default `oracle`). `--case` is the case directory. For each database it ensures an entry `- alias: NAME` in `case.yml`, and, in the case directory, a `<NAME>.queries.yml` template and empty `<NAME>.pre.sql` and `<NAME>.post.sql` hook files (`idb-prepare` accepts empty hooks; the files are created when missing even if the database was already in the case), and in the configuration directory an entry in `<environment>.yml` (engine and a JDBC URL placeholder for that engine) and an empty entry in `<environment>.secrets.json` (for example `{"CRM": ""}`). Files that do not exist are created; files that exist only receive the databases they do not contain yet; an existing database entry, query file or secret is never modified. Case, environment and queries files are read and written with a YAML library and the secrets file with a JSON library, never as text: a rewritten YAML file keeps its content and key order but **not its comments or layout**. If an existing file cannot be read or extended (for example the environment file declares another environment, or `databases` in the case is not a list) nothing is written. The command reports each file as Created, Updated or Unchanged. It also creates the master key if it does not exist (see below). Templates contain no credentials.
+Initialization is **cumulative and never overwrites**. `--alias [ENGINE:]NAME` is repeatable (at least one). `NAME` is converted to upper case and may use letters, digits and `_`; `ENGINE` is `oracle` or `postgresql` (case-insensitive) and defaults to `--engine` (default `oracle`). `--case` is the case directory. For each database it ensures an entry `- alias: NAME` in `case.yml`, and, in the case directory, a `<NAME>.queries.yml` template and empty `<NAME>.pre.sql` and `<NAME>.post.sql` hook files (`idb-prepare` accepts empty hooks; the files are created when missing even if the database was already in the case), and in the configuration directory an entry in `<environment>.yml` (engine and a JDBC URL placeholder for that engine) and an empty entry in `<environment>.secrets.json` (for example `{"CRM": ""}`). Files that do not exist are created; files that exist only receive the databases they do not contain yet; an existing database entry, query file or secret is never modified. Case, environment and queries files are read and written with a YAML library and the secrets file with a JSON library, never as text: a rewritten YAML file keeps its content and key order but **not its comments or layout**. If an existing file cannot be read or extended (for example the environment file declares another environment, or `databases` in the case is not a list) nothing is written. The command reports each file as Created, Updated or Unchanged. It also creates the master key if it does not exist (see below). Templates contain no passwords.
 
-The configuration directory defaults to `~/.initiumdb`. The environment name accepts letters, digits, `_` and `-`.
+The configuration directory defaults to `~/.initiumdb`. The environment name is made of lower-case letters and digits, starting with a letter.
 
 ### Local secrets
 
@@ -421,9 +424,9 @@ The configuration directory defaults to `~/.initiumdb`. The environment name acc
 idb-crypt --environment dev [--case path/to/testdata/regression] [--config-dir dir]
 ```
 
-`<config-dir>/<environment>.secrets.json` maps each credential name (the `credential` of the environment file, by default the alias) to its password. `idb-crypt` encrypts every non-empty cleartext value in place with AES-256-GCM (`enc:v1:aes256gcm:<nonce>:<ciphertext>`); already encrypted and empty values are left untouched, so it is idempotent. `idb-capture` and `idb-prepare` do the same on the fly: when the secrets file is the source of a password and holds cleartext values, they encrypt the whole file in place (creating the master key if none exists), report it on stderr without printing any secret, and carry on with the password; a password given by `IDB_CREDENTIAL_<NAME>` never touches the file. A missing, malformed or non-string-valued secrets file fails with exit code `1`. `--case` is accepted so an `idb-prepare` command line can be reused, but it is not read.
+`<config-dir>/<environment>.secrets.json` maps each database alias to its password. `idb-crypt` encrypts every non-empty cleartext value in place with AES-256-GCM (`enc:v1:aes256gcm:<nonce>:<ciphertext>`); already encrypted and empty values are left untouched, so it is idempotent. `idb-capture` and `idb-prepare` do the same on the fly: when the secrets file is the source of a password and holds cleartext values, they encrypt the whole file in place (creating the master key if none exists), report it on stderr without printing any secret, and carry on with the password; a password given by `IDB_<ENV>_<ALIAS>_PASSWORD` never touches the file. A missing, malformed or non-string-valued secrets file fails with exit code `1`. `--case` is accepted so an `idb-prepare` command line can be reused, but it is not read.
 
-Master key: the `IDB_MASTER_KEY` environment variable (hex of 64 chars, base64 of 32 bytes, or a raw 32-byte value); otherwise `~/.initiumdb/idb.key`, created with owner-only permissions where the file system supports POSIX permissions. This is protection of secrets at rest on one machine, not a vault: anyone holding the key can decrypt. Neither command prints decrypted secrets, and error messages never echo secrets or key material. CI/CD does not need the key or the secrets file: its secret store supplies each password as `IDB_CREDENTIAL_<NAME>`, and other sources can be added with a [credential provider](DEVELOPMENT.md#credential-providers).
+Master key: the `IDB_MASTER_KEY` environment variable (hex of 64 chars, base64 of 32 bytes, or a raw 32-byte value); otherwise `~/.initiumdb/idb.key`, created with owner-only permissions where the file system supports POSIX permissions. This is protection of secrets at rest on one machine, not a vault: anyone holding the key can decrypt. Neither command prints decrypted secrets, and error messages never echo secrets or key material. CI/CD does not need the key or the secrets file: its secret store supplies each password as `IDB_<ENV>_<ALIAS>_PASSWORD`, and other sources can be added with a [password provider](DEVELOPMENT.md#password-providers).
 
 A plain environment label such as `environment: qa` cannot establish that the JDBC endpoint is truly non-production. Deployments should use restricted database accounts and enforce environment boundaries outside InitiumDb as well.
 
