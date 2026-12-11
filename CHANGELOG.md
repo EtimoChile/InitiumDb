@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.8.0 - 2026-12-11
 
 - Breaking: the `credential` concept is removed. Variables are now `IDB_<ENV>_<ALIAS>_ENGINE`/`URL`/`USER`/`PASSWORD` (was `IDB_<ALIAS>_*` and `IDB_CREDENTIAL_<NAME>`), the secrets file is keyed by database alias, the `credential` field of the environment file is rejected, environment names are lower-case letters and digits, and `CredentialProvider` is replaced by `PasswordProvider`. To migrate, rename the variables, remove `credential` and add a secrets entry for each alias that shared one.
