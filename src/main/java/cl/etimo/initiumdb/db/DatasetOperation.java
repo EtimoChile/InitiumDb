@@ -37,12 +37,11 @@ import org.dbunit.operation.AbstractOperation;
  * table as the file gives them (written in key order by {@code idb-capture}, which is checked), and
  * the target rows of the table's scope, read on a connection of their own with the same {@code
  * FROM}, {@code WHERE} and {@code ORDER BY} as {@code idb-capture}, plus each row's locator and
- * every column except its LOBs. Within a group of equal keys, rows with the same primary key are
- * paired first; then rows identical in both sides are left alone; the remaining pairs are updated
- * by locator, extra dataset rows inserted and, with {@code delete}, extra target rows deleted by
- * locator. A pair that differs only in its LOBs is updated only where a LOB really differs, which
- * the database checks. Statements are sent while reading, in JDBC batches of {@link
- * BatchedUpsertOperation#BATCH_SIZE}, each committed (DEC-022).
+ * every column except its LOBs. Within a group of equal keys, rows identical in both sides are left
+ * alone; the remaining pairs are updated by locator, extra dataset rows inserted and, with {@code
+ * delete}, extra target rows deleted by locator. A pair that differs only in its LOBs is updated
+ * only where a LOB really differs, which the database checks. Statements are sent while reading, in
+ * JDBC batches of {@link BatchedUpsertOperation#BATCH_SIZE}, each committed (DEC-022).
  *
  * <p>Extra rows are deleted in the same pass when no other table of the case references the table,
  * or every such reference deletes in cascade. Otherwise their locators are kept, compactly, and the
@@ -180,8 +179,7 @@ public final class DatasetOperation extends AbstractOperation {
       int[] compared,
       int[] plain,
       int[] set,
-      int[] lobs,
-      int[] primary) {}
+      int[] lobs) {}
 
   private void merge(
       IDatabaseConnection dbunit,
@@ -377,22 +375,7 @@ public final class DatasetOperation extends AbstractOperation {
         ints(compared),
         ints(plain),
         ints(set),
-        ints(lobs),
-        primaryKey(columns, dbMeta));
-  }
-
-  /** The positions of the primary key, or none when the table or the dataset lacks it. */
-  private static int[] primaryKey(List<Column> columns, ITableMetaData dbMeta)
-      throws DataSetException {
-    Column[] primary = dbMeta.getPrimaryKeys();
-    int[] indexes = new int[primary.length];
-    for (int k = 0; k < primary.length; k++) {
-      indexes[k] = indexOf(columns, primary[k].getColumnName());
-      if (indexes[k] < 0) {
-        return new int[0];
-      }
-    }
-    return indexes;
+        ints(lobs));
   }
 
   private Object typed(Column column, Object value) throws DataSetException {
@@ -499,24 +482,8 @@ public final class DatasetOperation extends AbstractOperation {
   /** Matches the dataset rows and target rows of one key (DEC-027). */
   private void match(Shape shape, List<Object[]> rows, List<Target> targets, Writes writes)
       throws SQLException, DataSetException {
-    // first by primary key: a row that is still there must not be given another row's, which
-    // would collide, nor be taken for another row, since an identity column is not compared
     List<Target> unmatched = new ArrayList<>();
     for (Target target : targets) {
-      int found = samePrimaryKey(shape, rows, target.values());
-      if (found < 0) {
-        unmatched.add(target);
-        continue;
-      }
-      Object[] row = rows.remove(found);
-      if (identical(shape, row, target.values())) {
-        keep(shape, row, target, writes);
-      } else {
-        writes.update(row, target.locator());
-      }
-    }
-    List<Target> others = new ArrayList<>();
-    for (Target target : unmatched) {
       int found = -1;
       for (int i = 0; i < rows.size() && found < 0; i++) {
         if (identical(shape, rows.get(i), target.values())) {
@@ -524,56 +491,30 @@ public final class DatasetOperation extends AbstractOperation {
         }
       }
       if (found < 0) {
-        others.add(target);
+        unmatched.add(target);
+      } else if (shape.lobs().length > 0) {
+        writes.lobs(rows.remove(found), target.locator());
       } else {
-        keep(shape, rows.remove(found), target, writes);
+        rows.remove(found);
+        writes.unchanged++;
       }
     }
-    int pairs = Math.min(rows.size(), others.size());
+    int pairs = Math.min(rows.size(), unmatched.size());
     for (int i = 0; i < pairs; i++) {
-      writes.update(rows.get(i), others.get(i).locator());
+      writes.update(rows.get(i), unmatched.get(i).locator());
     }
     for (Object[] row : rows.subList(pairs, rows.size())) {
       writes.insert(row);
     }
-    for (Target target : others.subList(pairs, others.size())) {
+    for (Target target : unmatched.subList(pairs, unmatched.size())) {
       writes.extra(target.locator());
     }
-  }
-
-  /** A target row identical to its dataset row outside the LOBs, which may still differ. */
-  private static void keep(Shape shape, Object[] row, Target target, Writes writes)
-      throws SQLException, DataSetException {
-    if (shape.lobs().length > 0) {
-      writes.lobs(row, target.locator());
-    } else {
-      writes.unchanged++;
-    }
-  }
-
-  /** The position of the dataset row with the target row's primary key, or -1. */
-  private static int samePrimaryKey(Shape shape, List<Object[]> rows, Object[] target)
-      throws DataSetException {
-    if (shape.primary().length == 0) {
-      return -1;
-    }
-    for (int i = 0; i < rows.size(); i++) {
-      if (equal(shape, shape.primary(), rows.get(i), target)) {
-        return i;
-      }
-    }
-    return -1;
   }
 
   /** Whether a dataset row and a target row hold the same values outside the key and the LOBs. */
   private static boolean identical(Shape shape, Object[] row, Object[] target)
       throws DataSetException {
-    return equal(shape, shape.compared(), row, target);
-  }
-
-  private static boolean equal(Shape shape, int[] positions, Object[] row, Object[] target)
-      throws DataSetException {
-    for (int i : positions) {
+    for (int i : shape.compared()) {
       Object a = row[i];
       Object b = target[i];
       if (a == null || b == null) {

@@ -1,7 +1,7 @@
 # Order of tables is significant: parents before children.
 # Each table is captured whole (every column), limited by its optional
 # "where" and ordered by its primary key. Optional per table:
-#   key: [COL_A, COL_B]  # the columns that identify a row; required without a primary key
+#   key: [COL_A, COL_B]  # the columns that identify a row; required without a primary key, not allowed with one
 #   delete: true         # idb-prepare deletes rows of the "where" scope the dataset lacks
 schema: CRM_OWNER
 tables:
